@@ -365,7 +365,7 @@ step("admin login + stats + slot validation + create doctor OK");
   cookie = "";
   r = await call("POST", "/api/lab-orders", { labId: newLab.id, patientName: "مريض اختبار", phone: "771234567", date: dSlot.date, slot: newLab.slots[0], testIndexes: [99] });
   assert.equal(r.status, 400, "invalid test index must be rejected");
-  r = await call("POST", "/api/lab-orders", { labId: newLab.id, patientName: "مريض اختبار", phone: "771234567", date: dSlot.date, slot: newLab.slots[0], testIndexes: [0, 1], homeCollection: true });
+  r = await call("POST", "/api/lab-orders", { labId: newLab.id, patientName: "مريض اختبار", phone: "771234567", date: dSlot.date, slot: newLab.slots[0], testIndexes: [0, 1], homeCollection: true, address: "المعلا — شارع حافون، جوار الصيدلية، منزل 5" });
   assert.equal(r.status, 201, JSON.stringify(r.json));
   assert.match(r.json.order.ref, /^LAB-\d{8}$/);
   assert.equal(r.json.order.total, 8500);
@@ -1036,6 +1036,82 @@ step("admin login + stats + slot validation + create doctor OK");
   r = await call("PATCH", "/api/doctor/profile", { capacityPerSlot: 1 });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   step("capacity>1 (2 booked, 3rd rejected) + video room link/page gating OK");
+}
+
+// 19) Phase J1: lab capacity per slot, home-collection address, availability, closed days/holidays, dashboard lists/summary/remind/no_show
+{
+  await login("770000000");
+  r = await call("POST", "/api/admin/labs", { name: "مختبر مرحلة J1", area: "التواهي", phone: "770200055", hours: "8ص – 8م", homeCollection: true, tests: [{ name: "فحص شامل", price: 8000, fasting: true }, { name: "صورة دم كاملة", price: 4000, fasting: false }] });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const labJ = r.json.lab;
+  await login(labJ.phone);
+  const capOrig = labJ.capacity_per_slot;
+  r = await call("PATCH", "/api/lab/profile", { capacityPerSlot: 2 });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const avJ = (await call("GET", `/api/labs/${labJ.id}/availability?days=14`)).json.days;
+  let slotJ = null;
+  for (const d of avJ.slice(1)) { const s = d.slots.find((x) => x.available); if (s) { slotJ = { date: d.date, slot: s.time, weekday: d.weekday }; break; } }
+  assert.ok(slotJ);
+  const dayJ = avJ.find((d) => d.date === slotJ.date);
+  const s2 = dayJ.slots.find((x) => x.available && x.time !== slotJ.slot);
+  assert.ok(s2, "need a second slot on the same day");
+  const slotJ2 = { date: slotJ.date, slot: s2.time };
+  cookie = "";
+  r = await call("POST", "/api/lab-orders", { labId: labJ.id, patientName: "مريض سعة أ", phone: "771234567", date: slotJ.date, slot: slotJ.slot, testIndexes: [0] });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const refJ = r.json.order.ref;
+  r = await call("POST", "/api/lab-orders", { labId: labJ.id, patientName: "مريض سعة ب", phone: "779999999", date: slotJ.date, slot: slotJ.slot, testIndexes: [0] });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  r = await call("POST", "/api/lab-orders", { labId: labJ.id, patientName: "مريض سعة ج", phone: "771234567", date: slotJ.date, slot: slotJ.slot, testIndexes: [0] });
+  assert.equal(r.status, 409, JSON.stringify(r.json));
+  step("lab capacity: 2 orders in same slot OK, third rejected");
+
+  r = await call("POST", "/api/lab-orders", { labId: labJ.id, patientName: "مريض منزلي", phone: "771234567", date: slotJ2.date, slot: slotJ2.slot, testIndexes: [0], homeCollection: true });
+  assert.equal(r.status, 400, "home collection without address must be rejected");
+  r = await call("POST", "/api/lab-orders", { labId: labJ.id, patientName: "مريض منزلي", phone: "771234567", date: slotJ2.date, slot: slotJ2.slot, testIndexes: [0], homeCollection: true, address: "المنصورة — حي السكني، جوار المدرسة، منزل 12" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.ok(r.json.order.address && r.json.order.address.includes("المنصورة"));
+  step("lab home collection: address required and stored");
+
+  await login(labJ.phone);
+  r = await call("GET", "/api/lab/summary");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok("awaitingResults" in r.json.summary && "todayHome" in r.json.summary);
+  r = await call("GET", "/api/lab/orders?scope=upcoming&q=771234567");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.total >= 2 && "pages" in r.json);
+  r = await call("GET", "/api/lab/orders?scope=bogus");
+  assert.equal(r.status, 400);
+  r = await call("POST", `/api/lab/remind/${refJ}`, {});
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", `/api/lab-orders/${refJ}/status`, { status: "confirmed" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", `/api/lab-orders/${refJ}/status`, { status: "no_show" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.order.status, "no_show");
+  r = await call("POST", `/api/lab/remind/${refJ}`, {});
+  assert.equal(r.status, 409);
+  step("lab dashboard: summary + scoped lists + remind + no_show OK");
+
+  r = await call("PATCH", "/api/lab/profile", { closedDays: [slotJ.weekday] });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const avJ2 = (await call("GET", `/api/labs/${labJ.id}/availability?days=14`)).json.days;
+  assert.ok(avJ2.every((d) => d.date !== slotJ.date));
+  cookie = "";
+  r = await call("POST", "/api/lab-orders", { labId: labJ.id, patientName: "يوم مغلق", phone: "771234567", date: slotJ.date, slot: slotJ.slot, testIndexes: [0] });
+  assert.equal(r.status, 400, JSON.stringify(r.json));
+  await login(labJ.phone);
+  r = await call("PATCH", "/api/lab/profile", { closedDays: [] });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", "/api/lab/holidays", { date: slotJ.date, action: "add" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const avJ3 = (await call("GET", `/api/labs/${labJ.id}/availability?days=14`)).json.days;
+  assert.ok(avJ3.every((d) => d.date !== slotJ.date));
+  r = await call("PATCH", "/api/lab/holidays", { date: slotJ.date, action: "remove" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", "/api/lab/profile", { capacityPerSlot: capOrig });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  step("lab schedule: closed weekdays + holidays hide days and reject bookings");
 }
 
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

@@ -197,7 +197,7 @@ function audit(user, action, entityType, entityId, detail) {
     });
   } catch {}
 }
-const LAB_STATUSES = ["pending", "confirmed", "completed", "cancelled"];
+const LAB_STATUSES = ["pending", "confirmed", "completed", "cancelled", "no_show"];
 const PHARM_STATUSES = ["pending", "confirmed", "preparing", "delivered", "cancelled"];
 function enrichLabOrder(o) {
   if (!o) return null;
@@ -257,6 +257,30 @@ function availability(doctor, wantDays = 7) {
         const h = slotHour(slot);
         if (h !== null && h <= adenHour()) available = false;
       }
+      return { time: slot, available };
+    });
+    out.push({ date, label: dayLabel(date), weekday: d.getDay(), slots });
+  }
+  return out;
+}
+function labCapacity(lab) {
+  const c = parseInt((lab || {}).capacity_per_slot, 10);
+  return Number.isInteger(c) ? Math.min(20, Math.max(1, c)) : 1;
+}
+function labAvailability(lab, wantDays = 7) {
+  const out = [];
+  const holidays = new Set(lab.holidays || []);
+  const closed = new Set(lab.closed_days || []);
+  const cap = labCapacity(lab);
+  const counts = new Map();
+  for (const r of store.labOrdersInRange(lab.id, todayISO(0), todayISO(MAX_BOOKING_DAYS - 1))) { const k = r.date + "|" + r.slot; counts.set(k, (counts.get(k) || 0) + 1); }
+  for (let off = 0; off < MAX_BOOKING_DAYS && out.length < wantDays; off++) {
+    const date = todayISO(off);
+    const d = parseISODate(date);
+    if (!d || holidays.has(date) || closed.has(d.getDay())) continue;
+    const slots = (lab.slots || []).map((slot) => {
+      let available = (counts.get(date + "|" + slot) || 0) < cap;
+      if (available && off === 0) { const h = slotHour(slot); if (h !== null && h <= adenHour()) available = false; }
       return { time: slot, available };
     });
     out.push({ date, label: dayLabel(date), weekday: d.getDay(), slots });
@@ -372,6 +396,17 @@ function runReminders() {
     }
     if (stale.length) console.log(`[pending-expire] cancelled ${stale.length} stale pending booking(s)`);
   } catch (e) { console.error("[pending-expire]", e.message); }
+  try {
+    const hoursL = Math.min(168, Math.max(1, parseInt(process.env.PENDING_CONFIRM_HOURS || "24", 10) || 24));
+    const staleL = store.expireStalePendingLabs(hoursL);
+    for (const o of staleL) {
+      store.setLabOrderStatus(o.ref, "cancelled");
+      const lab = store.getLab(o.lab_id);
+      sendNotification(o.ref, "lab-expired", { channel: "sms", recipient: o.phone, message: `انتهت صلاحية طلب التحاليل ${o.ref} لدى ${lab ? lab.name : "المختبر"} لعدم تأكيده خلال ${hoursL} ساعة — أعد الحجز متى أردت من طبيبي عدن.` });
+      audit(null, "laborder.expire_pending", "lab_order", o.ref, `unconfirmed >${hoursL}h`);
+    }
+    if (staleL.length) console.log(`[lab-expire] cancelled ${staleL.length} stale pending lab order(s)`);
+  } catch (e) { console.error("[lab-expire]", e.message); }
   try {
     for (const a of store.dueReminders()) {
       const d = store.getDoctor(a.doctor_id);
@@ -1121,13 +1156,19 @@ async function api(req, res, seg) {
     }
     return sendJson(req, res, 200, { ok: true, count: list.length, total: list.length, labs: list });
   }
+  if (seg[1] === "labs" && seg[2] && seg[3] === "availability" && method === "GET") {
+    const lab = store.getLab(parseInt(seg[2], 10));
+    if (!lab || !lab.active) return fail(req, res, 404, "المختبر غير موجود");
+    const days = Math.min(MAX_BOOKING_DAYS, Math.max(1, parseInt(q.get("days") || "14", 10) || 14));
+    return sendJson(req, res, 200, { ok: true, labId: lab.id, days: labAvailability(lab, days) });
+  }
   if (seg[1] === "labs" && seg[2] && method === "GET") {
     const lab = store.getLab(parseInt(seg[2], 10));
     if (!lab || !lab.active) return fail(req, res, 404, "المختبر غير موجود");
     return sendJson(req, res, 200, { ok: true, lab });
   }
   if (seg[1] === "lab-orders" && seg.length === 2 && method === "POST") {
-    if (rateLimited("laborder:" + ipOf(req), 10, 60 * 1000)) return fail(req, res, 429, "طلبات كثيرة، انتظر قليلاً");
+    if (rateLimited("laborder:" + ipOf(req), 20, 60 * 1000)) return fail(req, res, 429, "طلبات كثيرة، انتظر قليلاً");
     const lab = store.getLab(parseInt(body.labId, 10));
     if (!lab || !lab.active) return fail(req, res, 404, "المختبر غير موجود");
     const patientName = cleanStr(body.patientName, 80);
@@ -1139,23 +1180,74 @@ async function api(req, res, seg) {
     if (!daysAhead(date, MAX_BOOKING_DAYS)) return fail(req, res, 400, `التاريخ يجب أن يكون خلال ${MAX_BOOKING_DAYS} يوماً قادمة`);
     const slot = cleanStr(body.slot, 20);
     if (!slot || !(lab.slots || []).includes(slot)) return fail(req, res, 400, "اختر وقتاً متاحاً من أوقات المختبر");
+    const dtL = parseISODate(date);
+    if ((lab.holidays || []).includes(date) || (lab.closed_days || []).includes(dtL.getDay())) return fail(req, res, 400, "المختبر مغلق في هذا اليوم — اختر يوماً آخر");
+    if (date === todayISO(0)) { const h = slotHour(slot); if (h !== null && h <= adenHour()) return fail(req, res, 400, "هذا الوقت مضى اليوم، اختر وقتاً لاحقاً"); }
     const idxs = Array.isArray(body.testIndexes) ? [...new Set(body.testIndexes.map((n) => parseInt(n, 10)).filter((n) => Number.isInteger(n)))] : [];
     if (!idxs.length || !idxs.every((i) => i >= 0 && i < (lab.tests || []).length)) return fail(req, res, 400, "اختر فحصاً واحداً على الأقل من قائمة المختبر");
     const homeCollection = !!body.homeCollection;
+    const address = cleanStr(body.address || "", 300);
     if (homeCollection && !lab.homeCollection) return fail(req, res, 400, "هذا المختبر لا يوفر سحباً منزلياً");
+    if (homeCollection && address.length < 10) return fail(req, res, 400, "أدخل عنوان السحب المنزلي بالتفصيل (الحي والعلامة المميزة ورقم المنزل)");
     const tests = idxs.map((i) => lab.tests[i]);
     const total = tests.reduce((s, x) => s + (x.price || 0), 0);
     const ref = bookingRef().replace("ADN-", "LAB-");
     let order;
-    try { order = store.createLabOrder({ ref, labId: lab.id, patientName, phone, date, slot, tests, total, homeCollection, notes: cleanStr(body.notes, 500) }); }
+    try { order = store.createLabOrder({ ref, labId: lab.id, patientName, phone, date, slot, tests, total, homeCollection, address, notes: cleanStr(body.notes, 500) }); }
     catch (e) { if (e.code === "SLOT_TAKEN") return fail(req, res, 409, "هذا الوقت محجوز أصلاً في المختبر — اختر وقتاً آخر", "SLOT_TAKEN"); throw e; }
-    if (lab.whatsapp) sendNotification(ref, "lab-order", { channel: "whatsapp", recipient: lab.whatsapp, message: `طلب تحاليل جديد ${ref} من ${patientName} في ${date} ${slot} (المجموع ${total} ر.ي)${homeCollection ? " — سحب منزلي" : ""}. أكّد الطلب من لوحة المختبر.${actionLink("lab", ref, req) ? " للإلغاء بنقرة: " + actionLink("lab", ref, req) : ""}` });
+    if (lab.whatsapp) sendNotification(ref, "lab-order", { channel: "whatsapp", recipient: lab.whatsapp, message: `طلب تحاليل جديد ${ref} من ${patientName} في ${date} ${slot} (المجموع ${total} ر.ي)${homeCollection ? ` — سحب منزلي، العنوان: ${address}` : ""}. أكّد الطلب من لوحة المختبر.${actionLink("lab", ref, req) ? " للإلغاء بنقرة: " + actionLink("lab", ref, req) : ""}` });
     return sendJson(req, res, 201, { ok: true, order: enrichLabOrder(order) });
   }
   if (seg[1] === "lab" && seg[2] === "orders" && method === "GET") {
     if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
     const labId = user.role === "admin" ? parseInt(q.get("labId") || "0", 10) || null : user.lab_id;
+    const scoped = q.get("scope") !== null || q.get("q") !== null || q.get("status") !== null || q.get("page") !== null;
+    if (scoped) {
+      if (!labId) return fail(req, res, 400, "labId مطلوب");
+      const scope = cleanStr(q.get("scope") || "upcoming", 20);
+      if (!["today", "upcoming", "history"].includes(scope)) return fail(req, res, 400, "نطاق غير صالح");
+      const page = Math.max(1, parseInt(q.get("page") || "1", 10) || 1);
+      const limit = Math.min(200, Math.max(1, parseInt(q.get("limit") || "50", 10) || 50));
+      const { rows, total } = store.labOrdersFiltered({ labId, scope, search: cleanStr(q.get("q") || "", 60), status: cleanStr(q.get("status") || "", 20), limit, offset: (page - 1) * limit });
+      return sendJson(req, res, 200, { ok: true, orders: rows.map(enrichLabOrder), total, page, limit, pages: Math.max(1, Math.ceil(total / limit)) });
+    }
     return sendJson(req, res, 200, { ok: true, orders: store.listLabOrdersByLab(labId).map(enrichLabOrder) });
+  }
+  if (seg[1] === "lab" && seg[2] === "summary" && method === "GET") {
+    if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
+    const labId = user.role === "admin" ? parseInt(q.get("labId") || "0", 10) || null : user.lab_id;
+    if (!labId) return fail(req, res, 400, "labId مطلوب");
+    return sendJson(req, res, 200, { ok: true, summary: store.labSummary(labId) });
+  }
+  if (seg[1] === "lab" && seg[2] === "remind" && seg[3] && method === "POST") {
+    if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
+    const order = store.getLabOrderByRef(cleanStr(seg[3], 20).toUpperCase());
+    if (!order) return fail(req, res, 404, "طلب التحاليل غير موجود");
+    if (user.role === "lab" && user.lab_id !== order.lab_id) return fail(req, res, 403, "هذا الطلب ليس لمختبرك");
+    if (!["pending", "confirmed"].includes(order.status)) return fail(req, res, 409, "لا يمكن تذكير طلب بحالة «" + order.status + "»");
+    const lab = store.getLab(order.lab_id);
+    await sendNotification(order.ref, "lab-reminder", { channel: "sms", recipient: order.phone, message: `تذكير: موعد سحب تحاليلك لدى ${lab ? lab.name : "المختبر"} ${dayLabel(order.date)} الساعة ${order.slot} (${order.home_collection ? "سحب منزلي إلى: " + (order.address || "") : "حضور للمختبر"}) — رقم الطلب ${order.ref}.` });
+    store.markLabReminderSent(order.ref);
+    audit(user, "laborder.remind", "lab_order", order.ref, order.phone);
+    return sendJson(req, res, 200, { ok: true });
+  }
+  if (seg[1] === "lab" && seg[2] === "holidays" && method === "PATCH") {
+    if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
+    const labId = user.role === "admin" ? parseInt(body.labId || q.get("labId") || "0", 10) : user.lab_id;
+    const lab = labId ? store.getLab(labId) : null;
+    if (!lab) return fail(req, res, 404, "المختبر غير موجود");
+    const validDate = (s) => { const v = cleanStr(s, 10); return parseISODate(v) ? v : null; };
+    let holidays = [...(lab.holidays || [])];
+    if (Array.isArray(body.holidays)) {
+      holidays = [...new Set(body.holidays.map(validDate).filter(Boolean))].sort();
+      if (holidays.length !== new Set(body.holidays.map((x) => cleanStr(x, 10))).size) return fail(req, res, 400, "صيغة تاريخ غير صالحة في قائمة الإجازات");
+    } else {
+      const date = validDate(body.date);
+      if (!date) return fail(req, res, 400, "تاريخ غير صالح (YYYY-MM-DD)");
+      holidays = body.action === "remove" ? holidays.filter((h) => h !== date) : [...new Set([...holidays, date])].sort();
+    }
+    const updated = store.setLabHolidays(lab.id, holidays);
+    return sendJson(req, res, 200, { ok: true, holidays: updated.holidays });
   }
   if (seg[1] === "lab" && seg[2] === "profile" && method === "PATCH") {
     if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
@@ -1167,6 +1259,16 @@ async function api(req, res, seg) {
     for (const k of ["hours", "address"]) if (body[k] !== undefined) fields[k] = cleanStr(body[k], k === "hours" ? 60 : 200);
     if (body.homeCollection !== undefined) fields.homeCollection = !!body.homeCollection;
     if (body.tests !== undefined) { const v = validateTests(body.tests); if (v.error) return fail(req, res, 400, v.error); fields.tests = v.tests || []; }
+    const slotOkL = (s) => { const m = String(s).match(/^(\d{1,2}):(\d{2})\s*(ص|م)$/); return m && +m[1] >= 1 && +m[1] <= 12 && +m[2] <= 59; };
+    if (body.slots !== undefined) {
+      const slots = Array.isArray(body.slots) ? [...new Set(body.slots.map((s) => cleanStr(s, 20)).filter(Boolean))] : [];
+      if (!slots.length || !slots.every(slotOkL)) return fail(req, res, 400, "صيغة وقت غير صالحة — مثال: 09:00 ص");
+      fields.slots = slots;
+    }
+    if (body.closedDays !== undefined) {
+      fields.closed_days = Array.isArray(body.closedDays) ? [...new Set(body.closedDays.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6))] : [];
+    }
+    if (body.capacityPerSlot !== undefined) { const cap = parseInt(body.capacityPerSlot, 10); if (!(cap >= 1 && cap <= 20)) return fail(req, res, 400, "سعة الوقت يجب أن تكون بين 1 و20 طلباً"); fields.capacity_per_slot = cap; }
     return sendJson(req, res, 200, { ok: true, lab: store.updateLabProfile(lab.id, fields) });
   }
   if (seg[1] === "lab-orders" && seg[2] && seg[3] === "status" && method === "PATCH") {
@@ -1177,14 +1279,15 @@ async function api(req, res, seg) {
     const isLab = user && ((user.role === "lab" && user.lab_id === order.lab_id) || user.role === "admin");
     const isOwner = (user && user.phone === order.phone) || normalizePhone(body.phone || "") === order.phone;
     if (!isLab && !isOwner) return fail(req, res, 403, "غير مصرّح بتعديل هذا الطلب");
-    if (["completed", "cancelled"].includes(order.status)) return fail(req, res, 409, "الطلب مغلق نهائياً");
     if (!isLab && status !== "cancelled") return fail(req, res, 403, "يمكنك إلغاء طلبك فقط؛ التأكيد والإتمام من المختبر");
-    if (status === "completed" && !isLab) return fail(req, res, 403, "الإتمام من المختبر فقط");
+    if (["completed", "cancelled"].includes(order.status)) return fail(req, res, 409, "الطلب مغلق نهائياً");
+    const labTransitions = { pending: ["confirmed", "cancelled", "no_show"], confirmed: ["completed", "cancelled", "no_show"] };
+    if (!(labTransitions[order.status] || []).includes(status)) return fail(req, res, 409, `لا يمكن نقل الطلب من «${order.status}» إلى «${status}»`);
     store.setLabOrderStatus(order.ref, status);
     if (status === "completed" && !order.sample_status) store.setLabSampleStatus(order.ref, "ready");
     audit(user, "laborder.status", "lab_order", order.ref, `${order.status} -> ${status}`);
     const lab = store.getLab(order.lab_id);
-    if (isLab) sendNotification(order.ref, "lab-status", { channel: "sms", recipient: order.phone, message: `تحديث طلب التحاليل ${order.ref} لدى ${lab ? lab.name : "المختبر"}: ${status === "confirmed" ? "تم التأكيد — بانتظارك في الموعد" : status === "completed" ? "اكتمل السحب/التحليل — النتائج تصل عبر المختبر" : "أُلغي الطلب"}.` });
+    if (isLab) sendNotification(order.ref, "lab-status", { channel: "sms", recipient: order.phone, message: `تحديث طلب التحاليل ${order.ref} لدى ${lab ? lab.name : "المختبر"}: ${status === "confirmed" ? "تم التأكيد — بانتظارك في الموعد" : status === "completed" ? "اكتمل السحب/التحليل — النتائج تصل عبر المختبر" : status === "no_show" ? "تم إغلاق الطلب لعدم الحضور — يمكنك الحجز مجدداً متى أردت" : "أُلغي الطلب"}.` });
     return sendJson(req, res, 200, { ok: true, order: enrichLabOrder(store.getLabOrderByRef(order.ref)) });
   }
 
@@ -1574,7 +1677,7 @@ async function api(req, res, seg) {
       const lab = store.insertLab({
         name: cleanStr(body.name, 120), area: cleanStr(body.area, 60), address: cleanStr(body.address, 300),
         phone: phone || "", whatsapp: phone || "", hours: cleanStr(body.hours, 60),
-        slots, tests: tc.tests || [], homeCollection: !!body.homeCollection,
+        slots, tests: tc.tests || [], homeCollection: !!body.homeCollection, capacityPerSlot: parseInt(body.capacityPerSlot, 10) || 1,
       });
       audit(user, "lab.create", "lab", lab.id, lab.name);
       return sendJson(req, res, 201, { ok: true, lab });
@@ -2002,7 +2105,7 @@ const MANIFEST = {
   ],
 };
 const SW_JS = `
-const CACHE = "tabibi-v4";
+const CACHE = "tabibi-v5";
 const SHELL = ["/", "/icon.svg", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

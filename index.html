@@ -787,6 +787,7 @@ function updateAuthUI(){
     b.onclick = async () => { if(confirm("تسجيل الخروج؟")) { try{await post("/api/auth/logout",{});}catch(e){} me=null; updateAuthUI(); toast("تم الخروج"); } };
     dash.hidden = !(me.role==="doctor"||me.role==="secretary"||me.role==="admin"||me.role==="lab"||me.role==="pharmacy");
     if (me.role==="doctor" || me.role==="secretary") refreshDashBadge();
+    if (me.role==="lab") refreshLabBadge();
   } else {
     b.textContent="👤 دخول"; b.classList.remove("logged"); b.onclick=()=>openAuth(); dash.hidden=true;
   }
@@ -905,15 +906,18 @@ window.saveProfile = async ev => {
   catch(e){ toast(e.message); }
 };
 window.dashLabSample = async (ref, sampleStatus) => {
-  try { await patch("/api/lab-orders/"+ref+"/sample",{sampleStatus}); toast("تم تحديث حالة العينة — وصل المريض إشعار"); openDashboard(); } catch(e){ toast(e.message); }
+  try { await patch("/api/lab-orders/"+ref+"/sample",{sampleStatus}); toast("تم تحديث حالة العينة — وصل المريض إشعار"); if ($("#labOrderList")) refreshLabDashboard(); else openDashboard(); } catch(e){ toast(e.message); }
 };
 window.dashLabStatus = async (ref, status) => {
-  try { await patch("/api/lab-orders/"+ref+"/status",{status}); toast("تم تحديث طلب التحاليل"); openDashboard(); } catch(e){ toast(e.message); }
+  try { await patch("/api/lab-orders/"+ref+"/status",{status}); toast(status==="no_show" ? "تم تسجيل عدم الحضور" : "تم تحديث طلب التحاليل"); if ($("#labOrderList")) refreshLabDashboard(); else openDashboard(); } catch(e){ toast(e.message); }
 };
 window.saveLabProfile = async ev => {
   ev.preventDefault(); const f=new FormData(ev.target);
   const tests=[...document.querySelectorAll("#testList .svc-row")].map(r=>({name:r.querySelector(".test-name").value.trim(),price:r.querySelector(".test-price").value,fasting:r.querySelector(".test-fasting").checked})).filter(x=>x.name);
-  try { await patch("/api/lab/profile",{phone:f.get("phone"),whatsapp:f.get("whatsapp"),hours:f.get("hours"),address:f.get("address"),homeCollection:!!document.querySelector('input[name="labHomeColl"]')?.checked,tests}); toast("تم حفظ بيانات المختبر ✓"); openDashboard(); loadLabs(); }
+  const slots=String(f.get("slots")||"").split(/[,،]/).map(x=>x.trim()).filter(Boolean);
+  const closedDays=[...document.querySelectorAll('input[name="lclosed"]:checked')].map(x=>parseInt(x.value,10));
+  const capacityPerSlot=parseInt(f.get("lcap"),10);
+  try { await patch("/api/lab/profile",{phone:f.get("phone"),whatsapp:f.get("whatsapp"),hours:f.get("hours"),address:f.get("address"),homeCollection:!!document.querySelector('input[name="labHomeColl"]')?.checked,tests,slots,closedDays,capacityPerSlot:isNaN(capacityPerSlot)?undefined:capacityPerSlot}); toast("تم حفظ بيانات المختبر وجدوله ✓"); openDashboard(); loadLabs(); }
   catch(e){ toast(e.message); }
 };
 window.dashPharmStatus = async (ref, status, extra) => {
@@ -1142,6 +1146,70 @@ window.removeStaff = async id => {
   try { await del("/api/doctor/staff/" + id); toast("أُزيلت صلاحية الموظف — لن يتمكن من فتح لوحة العيادة بعد الآن"); loadStaff(); }
   catch (e) { toast(e.message); }
 };
+// ---- Phase J1: lab dashboard --------------------------------------------------
+const LABS = { scope: "today", q: "", status: "", page: 1, timer: null };
+function labRowFn(o) {
+  const fasting = (o.tests || []).some(x => x.fasting);
+  let acts = "";
+  if (o.status === "pending") acts += `<button type="button" class="btn btn-sm" onclick="dashLabStatus('${esc(o.ref)}','confirmed')">تأكيد الطلب</button>`;
+  if (o.status === "confirmed") acts += `<button type="button" class="btn btn-sm" onclick="dashLabStatus('${esc(o.ref)}','completed')">إتمام السحب/التحليل</button>`;
+  if (o.status === "completed") acts += `<button type="button" class="btn btn-sm" onclick="openLabResultUpload('${esc(o.ref)}')">📄 رفع نتيجة التقرير</button>`;
+  if ((o.status === "pending" || o.status === "confirmed") && !o.sample_status) acts += `<button type="button" class="btn btn-sm btn-sec" onclick="dashLabSample('${esc(o.ref)}','received')">🧪 استلام العينة</button>`;
+  if (o.sample_status === "received") acts += `<button type="button" class="btn btn-sm btn-sec" onclick="dashLabSample('${esc(o.ref)}','in_analysis')">🔬 بدء التحليل</button>`;
+  if (o.sample_status === "in_analysis") acts += `<span class="meta">🔬 العينة قيد التحليل…</span>`;
+  if (o.status === "pending" || o.status === "confirmed") {
+    acts += `<button type="button" class="btn btn-sm btn-sec" onclick="labRemind('${esc(o.ref)}')">🔔 تذكير فوري</button><button type="button" class="btn btn-sm btn-sec" onclick="dashLabStatus('${esc(o.ref)}','no_show')">لم يحضر</button><button type="button" class="btn btn-sm btn-danger" onclick="dashLabStatus('${esc(o.ref)}','cancelled')">إلغاء</button>`;
+  }
+  const stCls = o.status === "completed" ? "st-confirmed" : o.status === "cancelled" ? "st-cancelled" : o.status === "no_show" ? "st-no_show" : "st-pending";
+  return `<div class="appt"><div class="row"><b>${esc(o.ref)}</b> <span>${esc(o.patient_name)} (${esc(o.phone)})</span> <span class="status ${stCls}">${LAB_STATUS_AR[o.status] || esc(o.status)}</span></div>
+  <div class="meta">${esc(o.date)} • ${esc(o.slot)} • ${o.homeCollection ? `🏠 سحب منزلي${o.address ? `<br>📍 العنوان: ${esc(o.address)}` : ""}` : "حضور للمختبر"} • المجموع ${fmt(o.total)}${fasting ? ` • <span class="status st-pending">يتطلب صياماً</span>` : ""}<br>الفحوصات: ${esc((o.tests || []).map(x => x.name).join("، "))}${o.sample_status ? `<br>${SAMPLE_AR[o.sample_status] || esc(o.sample_status)}` : ""}${o.notes ? `<br>«${esc(o.notes)}»` : ""}</div>
+  <div class="acts">${acts}</div></div>`;
+}
+async function loadLabOrdersList() {
+  const box = $("#labOrderList"); if (!box) return;
+  document.querySelectorAll(".clinic-tab").forEach(t => t.classList.toggle("sel", t.dataset.scope === LABS.scope));
+  const params = new URLSearchParams({ scope: LABS.scope, q: LABS.q, status: LABS.status, page: String(LABS.page), limit: "50" });
+  let data;
+  try { data = await api("/api/lab/orders?" + params.toString()); }
+  catch (e) { box.innerHTML = `<p class="sub">${esc(e.message)}</p>`; return; }
+  box.innerHTML = data.orders.length ? data.orders.map(labRowFn).join("") : '<p class="sub">لا طلبات في هذا العرض. جرّب نطاقاً أو بحثاً آخر.</p>';
+  const pg = $("#labPager");
+  if (pg) pg.innerHTML = data.pages > 1 ? `<div style="display:flex;gap:8px;align-items:center;margin-top:10px"><button type="button" class="btn btn-sm btn-sec" ${LABS.page <= 1 ? "disabled" : ""} onclick="labPg(-1)">السابق</button><span class="meta">صفحة ${data.page} من ${data.pages} — الإجمالي ${data.total}</span><button type="button" class="btn btn-sm btn-sec" ${LABS.page >= data.pages ? "disabled" : ""} onclick="labPg(1)">التالي</button></div>` : "";
+}
+window.labSetScope = async s => { LABS.scope = s; LABS.page = 1; await loadLabOrdersList(); };
+window.labPg = async d => { LABS.page = Math.max(1, LABS.page + d); await loadLabOrdersList(); };
+window.labDoSearch = async () => { LABS.q = ($("#labQ") ? $("#labQ").value.trim() : ""); LABS.page = 1; await loadLabOrdersList(); };
+window.labStatusFilter = async v => { LABS.status = v; LABS.page = 1; await loadLabOrdersList(); };
+async function loadLabStats() {
+  const box = $("#labStats"); if (!box) return;
+  try {
+    const s = (await api("/api/lab/summary")).summary;
+    const card = (v, l) => `<div class="stat-card"><b>${v}</b><span>${l}</span></div>`;
+    box.innerHTML = card(s.pending, "بانتظار التأكيد") + card(s.todayTotal, "طلبات اليوم") + card(s.todayHome, "سحب منزلي اليوم") + card(s.inAnalysis, "عينات قيد التحليل") + card(s.awaitingResults, "بانتظار رفع نتيجة");
+  } catch (e) { box.innerHTML = ""; }
+}
+async function refreshLabDashboard() { await Promise.all([loadLabOrdersList(), loadLabStats()]); refreshLabBadge(); }
+async function refreshLabBadge() {
+  const dash = $("#dashBtn");
+  if (!me || me.role !== "lab" || !dash) return;
+  try {
+    const s = (await api("/api/lab/summary")).summary;
+    const n = (s.pending || 0) + (s.awaitingResults || 0);
+    dash.innerHTML = n ? `🧪 لوحة المختبر <span class="badge">${n}</span>` : "🧪 لوحة المختبر";
+  } catch (e) {}
+}
+window.labRemind = async ref => {
+  try { await post("/api/lab/remind/" + encodeURIComponent(ref), {}); toast("أُرسل تذكير فوري للمريض ✓"); }
+  catch (e) { toast(e.message); }
+};
+window.copyLabLink = async () => {
+  const url = location.origin + "/lab/" + me.labId;
+  try { await navigator.clipboard.writeText(url); toast("تم نسخ رابط مختبرك ✓ شاركه مع مرضاك"); }
+  catch (e) { prompt("انسخ رابط مختبرك وشاركه:", url); }
+};
+window.addLabHoliday = async () => { const v = $("#labHolDate").value; if (!v) return toast("اختر تاريخ الإجازة أولاً"); try { await patch("/api/lab/holidays", { date: v, action: "add" }); toast("أُضيفت الإجازة — اختفى اليوم من التوفر فوراً"); openDashboard(); } catch (e) { toast(e.message); } };
+window.removeLabHoliday = async date => { try { await patch("/api/lab/holidays", { date, action: "remove" }); toast("أُلغيت إجازة " + date); openDashboard(); } catch (e) { toast(e.message); } };
+
 window.openDashboard = async () => {
   if (!me || !["doctor","secretary","admin","lab","pharmacy"].includes(me.role)) { toast("هذه اللوحة للأطباء والمختبرات والصيدليات والإدارة — سجل الدخول أولاً"); openAuth(); return; }
   if (me.role==="admin") { openAdmin(); return; }
@@ -1258,31 +1326,56 @@ window.openDashboard = async () => {
       if (DOCS.timer) clearInterval(DOCS.timer);
       DOCS.timer = setInterval(() => { const list=$("#clinicList"); if(!list || !$("#overlay").classList.contains("open")) return; const ae=document.activeElement; if(ae && $("#modalBody").contains(ae) && ["INPUT","TEXTAREA","SELECT"].includes(ae.tagName)) return; refreshClinic(); }, 45000);
     } else if (me.role==="lab") {
-      const [ordersRes, labRes] = await Promise.all([api("/api/lab/orders"), api("/api/labs/" + me.labId)]);
+      const labRes = await api("/api/labs/" + me.labId);
       const lab = labRes.lab;
-      const rows = ordersRes.orders.map(o=>`<div class="appt"><div class="row"><b>${esc(o.ref)}</b> <span>${esc(o.patient_name)} (${esc(o.phone)})</span> <span class="status ${o.status==="completed"?"st-confirmed":o.status==="cancelled"?"st-cancelled":"st-pending"}">${LAB_STATUS_AR[o.status]||esc(o.status)}</span></div>
-      <div class="meta">${esc(o.date)} ${esc(o.slot)} • ${o.homeCollection?"🏠 سحب منزلي":"حضور للمختبر"} • المجموع ${fmt(o.total)}<br>الفحوصات: ${esc((o.tests||[]).map(x=>x.name).join("، "))}${o.notes?`<br>«${esc(o.notes)}»`:""}</div>
-      <div class="acts">
-        ${o.status==="pending"?`<button type="button" class="btn btn-sm" onclick="dashLabStatus('${esc(o.ref)}','confirmed')">تأكيد</button>`:""}
-        ${o.status==="confirmed"?`<button type="button" class="btn btn-sm" onclick="dashLabStatus('${esc(o.ref)}','completed')">إتمام السحب/التحليل</button>`:""}
-        ${o.status==="completed"?`<button type="button" class="btn btn-sm" onclick="openLabResultUpload('${esc(o.ref)}')">📄 رفع نتيجة التقرير</button>`:""}
-        ${(["pending","confirmed"].includes(o.status) && !o.sample_status)?`<button type="button" class="btn btn-sm btn-sec" onclick="dashLabSample('${esc(o.ref)}','received')">🧪 استلام العينة</button>`:""}
-        ${o.sample_status==="received"?`<button type="button" class="btn btn-sm btn-sec" onclick="dashLabSample('${esc(o.ref)}','in_analysis')">🔬 بدء التحليل</button>`:""}
-        ${o.sample_status==="in_analysis"?`<span class="meta">🔬 العينة قيد التحليل…</span>`:""}
-        ${(o.status==="pending"||o.status==="confirmed")?`<button type="button" class="btn btn-sm btn-danger" onclick="dashLabStatus('${esc(o.ref)}','cancelled')">إلغاء</button>`:""}
-      </div></div>`).join("");
-      openModal(`<h2>🧪 لوحة المختبر</h2><div class="sub">${esc(lab.name)} — أكّد طلبات التحاليل ليصل المريض إشعار، وأتممها عند اكتمال السحب/التحليل.</div>
-      ${rows||'<p class="sub">لا طلبات تحاليل بعد.</p>'}
-      <h3 style="margin:20px 0 8px">⚙️ بيانات مختبري وفحوصاتي</h3>
-      <form onsubmit="saveLabProfile(event)"><div class="form2">
-        <div><label class="f">جوال المختبر</label><input name="phone" inputmode="tel" value="${esc(lab.phone||"")}"></div>
-        <div><label class="f">واتساب المختبر</label><input name="whatsapp" inputmode="tel" value="${esc(lab.whatsapp||"")}"></div>
-        <div><label class="f">ساعات العمل</label><input name="hours" value="${esc(lab.hours||"")}"></div>
-        <div class="full"><label class="f">العنوان التفصيلي</label><input name="address" value="${esc(lab.address||"")}"></div>
-        <div class="full"><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="labHomeColl" ${lab.homeCollection?"checked":""}> 🏠 أوفر سحباً منزلياً من العينة</label></div>
-        <div class="full"><label class="f">فحوصاتي وأسعارها (ر.ي)</label><div id="testList">${(lab.tests||[]).map(testRow).join("")}</div>
-        <button type="button" class="btn btn-sm btn-sec" onclick="addTestRow()">+ إضافة فحص</button></div>
-      </div><button class="btn btn-sm" type="submit" style="margin-top:12px">حفظ البيانات</button></form>`, true);
+      LABS.scope = "today"; LABS.q = ""; LABS.status = ""; LABS.page = 1;
+      const holChips = (lab.holidays||[]).length ? lab.holidays.map(h=>`<button type="button" class="chip" onclick="removeLabHoliday('${esc(h)}')" title="انقر للإزالة">🏖️ ${esc(h)} ✕</button>`).join(" ") : '<span class="meta">لا إجازات مجدولة</span>';
+      const WD_LBL = {6:"السبت",5:"الجمعة",4:"الخميس",3:"الأربعاء",2:"الثلاثاء",1:"الاثنين",0:"الأحد"};
+      const closedChecks = [6,5,4,3,2,1,0].map(d=>`<label style="display:flex;gap:6px;align-items:center;font-weight:700"><input type="checkbox" name="lclosed" value="${d}" ${(lab.closed_days||[]).includes(d)?"checked":""}> ${WD_LBL[d]}</label>`).join("");
+      openModal(`<h2>🧪 لوحة مختبر ${esc(lab.name)}</h2>
+      <div class="sub">${esc(lab.area)} — أكّد الطلبات ليصل المريض إشعار، وتابع العيّنات والنتائج من التبويبات. التبويب الأول «اليوم».</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button type="button" class="btn btn-sm" onclick="copyLabLink()">🔗 نسخ رابط المختبر لمرضاي</button>
+        <a class="btn btn-sm btn-sec" href="/lab/${lab.id}" target="_blank" rel="noopener">👁️ معاينة صفحتي العامة</a>
+      </div>
+      <div id="labStats" class="stat-grid"></div>
+      <div class="clinic-tabs">
+        <button type="button" class="clinic-tab sel" data-scope="today" onclick="labSetScope('today')">📅 اليوم</button>
+        <button type="button" class="clinic-tab" data-scope="upcoming" onclick="labSetScope('upcoming')">القادمة</button>
+        <button type="button" class="clinic-tab" data-scope="history" onclick="labSetScope('history')">السجل</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <input id="labQ" placeholder="ابحث برقم جوال المريض أو اسمه أو مرجع الطلب…" style="flex:2;min-width:180px;border:1.5px solid var(--line);border-radius:12px;padding:11px" onkeydown="if(event.key==='Enter')labDoSearch()">
+        <button type="button" class="btn btn-sm" onclick="labDoSearch()">بحث</button>
+        <select id="labStatusF" onchange="labStatusFilter(this.value)" style="flex:1;min-width:150px;border:1.5px solid var(--line);border-radius:12px;padding:11px">
+          <option value="">كل الحالات</option>
+          ${Object.entries(LAB_STATUS_AR).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join("")}
+        </select>
+      </div>
+      <div id="labOrderList"><p class="sub"><span class="spin"></span> جارٍ تحميل الطلبات…</p></div>
+      <div id="labPager"></div>
+      <details style="margin-top:16px">
+        <summary style="font-weight:800;cursor:pointer">⚙️ بيانات مختبري وفحوصاتي وجدولي</summary>
+        <h3 style="margin:16px 0 8px">🏖️ إجازات المختبر (انقر على تاريخ لإزالته)</h3>
+        <div class="chips" style="margin-bottom:10px">${holChips}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><input type="date" id="labHolDate" style="flex:1;min-width:150px;border:1.5px solid var(--line);border-radius:12px;padding:11px"><button type="button" class="btn btn-sm" onclick="addLabHoliday()">إضافة إجازة</button></div>
+        <h3 style="margin:20px 0 8px">⚙️ البيانات العامة والجدول</h3>
+        <form onsubmit="saveLabProfile(event)"><div class="form2">
+          <div><label class="f">جوال المختبر</label><input name="phone" inputmode="tel" value="${esc(lab.phone||"")}"></div>
+          <div><label class="f">واتساب المختبر</label><input name="whatsapp" inputmode="tel" value="${esc(lab.whatsapp||"")}"></div>
+          <div><label class="f">ساعات العمل</label><input name="hours" value="${esc(lab.hours||"")}"></div>
+          <div><label class="f">عدد الطلبات في الوقت الواحد (السعة)</label><input name="lcap" type="number" min="1" max="20" value="${lab.capacity_per_slot||1}"></div>
+          <div class="full"><label class="f">العنوان التفصيلي</label><input name="address" value="${esc(lab.address||"")}"></div>
+          <div class="full"><label class="f">أوقات السحب اليومية (افصل بفاصلة — مثال: 08:00 ص، 09:00 ص، 04:00 م)</label><input name="slots" value="${esc((lab.slots||[]).join("، "))}"></div>
+          <div class="full"><label class="f">أيام الإغلاق الأسبوعية</label><div style="display:flex;gap:14px;flex-wrap:wrap">${closedChecks}</div></div>
+          <div class="full"><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="labHomeColl" ${lab.homeCollection?"checked":""}> 🏠 أوفر سحباً منزلياً من العينة</label></div>
+          <div class="full"><label class="f">فحوصاتي وأسعارها (ر.ي)</label><div id="testList">${(lab.tests||[]).map(testRow).join("")}</div>
+          <button type="button" class="btn btn-sm btn-sec" onclick="addTestRow()">+ إضافة فحص</button></div>
+        </div><button class="btn btn-sm" type="submit" style="margin-top:12px">حفظ البيانات والجدول</button></form>
+      </details>`, true);
+      loadLabStats(); loadLabOrdersList();
+      if (LABS.timer) clearInterval(LABS.timer);
+      LABS.timer = setInterval(() => { const list=$("#labOrderList"); if(!list || !$("#overlay").classList.contains("open")) return; const ae=document.activeElement; if(ae && $("#modalBody").contains(ae) && ["INPUT","TEXTAREA","SELECT"].includes(ae.tagName)) return; refreshLabDashboard(); }, 45000);
     } else if (me.role==="pharmacy") {
       const [ordersRes, pharmRes, medsRes] = await Promise.all([api("/api/pharmacy/orders"), api("/api/pharmacies/" + me.pharmacyId), api("/api/pharmacies/" + me.pharmacyId + "/medicines?all=1").catch(()=>({medicines:[]} ))]);
       const medsRows = (medsRes.medicines||[]).map(medRow).join("");
@@ -1346,7 +1439,7 @@ window.toggleActive = async (id, active) => {
 };
 
 // -------------------------------------------------- Phase D: labs + pharmacies
-const LAB_STATUS_AR = {pending:"بانتظار تأكيد المختبر", confirmed:"مؤكد", completed:"اكتمل — بانتظار/تمت النتيجة", cancelled:"ملغي"};
+const LAB_STATUS_AR = {pending:"بانتظار تأكيد المختبر", confirmed:"مؤكد", completed:"اكتمل — بانتظار/تمت النتيجة", cancelled:"ملغي", no_show:"لم يحضر المريض ✗"};
 const SAMPLE_AR = {received:"🧪 تم استلام العينة", in_analysis:"🔬 العينة قيد التحليل", ready:"📄 التقرير جاهز"};
 const PHARM_STATUS_AR = {pending:"بانتظار مراجعة الصيدلية", confirmed:"مؤكد — بانتظار التجهيز", preparing:"جارٍ التجهيز", delivered:"تم التسليم ✓", cancelled:"ملغي"};
 window.switchTab = view => {
@@ -1434,26 +1527,39 @@ window.openLab = async id => {
 window.openLabBooking = async id => {
   openModal('<p class="sub"><span class="spin"></span> جارٍ تجهيز نموذج الحجز…</p>');
   try {
-    const {lab:l} = await api("/api/labs/"+id);
+    const [{lab:l}, avRes] = await Promise.all([api("/api/labs/"+id), api("/api/labs/"+id+"/availability?days=14").catch(()=>({days:[]}))]);
     await loadFamilyNames();
+    window._labAvail = avRes.days || [];
+    window._labSel = { slot: null };
     const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Aden",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
     const tests=(l.tests||[]).map((x,i)=>`<label style="display:flex;gap:8px;align-items:center;padding:7px 0;border-bottom:1px dashed var(--line)"><input type="checkbox" class="lab-test-cb" value="${i}" style="width:auto" onchange="labTotal(${l.id})"><span style="flex:1"><b>${esc(x.name)}</b> ${x.fasting?'<span class="meta">(صيام مطلوب)</span>':""}</span><span>${fmt(x.price)}</span></label>`).join("");
     openModal(`<h2>🧪 حجز تحاليل</h2><div class="sub">${esc(l.name)} — ${esc(l.area)}<br>الدفع في المختبر عند السحب ما لم يتفق على غيره.</div>
       <label class="f">اختر الفحوصات</label><div id="labTests">${tests}</div>
       <div class="hint" id="labTotalHint">المجموع: ${fmt(0)}</div>
-      <label class="f" for="labDate">تاريخ السحب</label><input type="date" id="labDate" min="${today}" value="${today}">
-      <label class="f" for="labSlot">الوقت</label><select id="labSlot">${(l.slots||[]).map(s=>`<option>${esc(s)}</option>`).join("")}</select>
-      ${l.homeCollection?`<label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-weight:800"><input type="checkbox" id="labHome" style="width:auto"> 🏠 سحب منزلي (يصل فني المختبر إليك)</label>`:""}
+      <label class="f" for="labDate">تاريخ السحب</label><input type="date" id="labDate" min="${today}" value="${today}" onchange="labRenderSlots()">
+      <label class="f">الوقت المتاح</label><div id="labSlots" class="slots"><span class="meta">جارٍ تحميل الأوقات…</span></div>
+      ${l.homeCollection?`<label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-weight:800"><input type="checkbox" id="labHome" style="width:auto" onchange="labHomeToggle()"> 🏠 سحب منزلي (يصل فني المختبر إليك)</label>
+      <div id="labAddrWrap" hidden><label class="f" for="labAddr">عنوان السحب المنزلي بالتفصيل</label><textarea id="labAddr" rows="2" placeholder="المديرية — الحي — الشارع — رقم المنزل وأقرب علامة مميزة"></textarea></div>`:""}
       <datalist id="famList">${famOptions()}</datalist>
       <label class="f" for="labName">اسم المريض</label><input id="labName" list="famList" value="${esc(me?me.name:"")}" placeholder="الاسم الكامل">
       <label class="f" for="labPhone">رقم الجوال</label><input id="labPhone" inputmode="tel" value="${esc(me?me.phone:"")}" placeholder="7xxxxxxxx">
-      <label class="f" for="labNotes">ملاحظات (اخياري)</label><textarea id="labNotes" rows="2" placeholder="أي تعليمات أو تاريخ مرضي يفيد المختبر"></textarea>
+      <label class="f" for="labNotes">ملاحظات (اختياري)</label><textarea id="labNotes" rows="2" placeholder="أي تعليمات أو تاريخ مرضي يفيد المختبر"></textarea>
       <label style="display:flex;gap:8px;align-items:flex-start;margin-top:14px;font-weight:700;line-height:1.8;cursor:pointer"><input type="checkbox" id="labAgree" style="width:auto;margin-top:6px"><span>أوافق على <button type="button" class="legal-btn" onclick="openLegal('terms')">شروط الاستخدام</button> و<button type="button" class="legal-btn" onclick="openLegal('privacy')">سياسة الخصوصية</button></span></label>
       <div class="err" id="labErr"></div>
       <button class="btn" style="margin-top:14px" onclick="submitLabOrder(${l.id})">تأكيد طلب التحاليل ✓</button>`);
     window._labTests=(l.tests||[]);
+    labRenderSlots();
   } catch(e){ openModal(`<h2>تعذر التحميل</h2><p class="sub">${esc(e.message)}</p>`); }
 };
+window.labRenderSlots = () => {
+  const box=$("#labSlots"), di=$("#labDate");
+  if(!box||!di) return;
+  const day=(window._labAvail||[]).find(d=>d.date===di.value);
+  window._labSel = { slot: null };
+  if(!day){ box.innerHTML='<span class="meta">المختبر مغلق في هذا اليوم أو خارج نافذة الحجز — اختر يوماً آخر</span>'; return; }
+  box.innerHTML = day.slots.map(s=>`<button type="button" class="slot" ${s.available?"":"disabled"} onclick="window._labSel.slot='${esc(s.time)}';document.querySelectorAll('#labSlots .slot').forEach(x=>x.classList.remove('sel'));this.classList.add('sel')">${esc(s.time)}</button>`).join("") || '<span class="meta">لا أوقات في هذا اليوم</span>';
+};
+window.labHomeToggle = () => { const cb=$("#labHome"), w=$("#labAddrWrap"); if(cb&&w) w.hidden=!cb.checked; };
 window.labTotal = () => {
   const idxs=[...document.querySelectorAll(".lab-test-cb:checked")].map(x=>parseInt(x.value,10));
   const tot=idxs.reduce((s,i)=>s+(((window._labTests||[])[i]||{}).price||0),0);
@@ -1463,19 +1569,23 @@ window.submitLabOrder = async labId => {
   const err=$("#labErr"); const show=m=>{err.textContent=m;err.style.display="block";};
   const name=$("#labName").value.trim(), phone=$("#labPhone").value.trim();
   const idxs=[...document.querySelectorAll(".lab-test-cb:checked")].map(x=>parseInt(x.value,10));
+  const homeEl=$("#labHome"); const home=!!(homeEl&&homeEl.checked);
+  const address=home?($("#labAddr")?$("#labAddr").value.trim():""):"";
   if(!idxs.length) return show("اختر فحصاً واحداً على الأقل");
   if(name.length<2) return show("أدخل اسم المريض");
   if(!validPhone(phone)) return show("رقم جوال يمني غير صحيح");
+  if(!window._labSel||!window._labSel.slot) return show("اختر وقت السحب أولاً");
+  if(home&&address.length<10) return show("أدخل عنوان السحب المنزلي بالتفصيل (الحي والعلامة المميزة)");
   const ag=$("#labAgree"); if(ag && !ag.checked) return show("فضلاً وافق على الشروط والخصوصية");
   try {
-    const res=await post("/api/lab-orders",{labId,patientName:name,phone,date:$("#labDate").value,slot:$("#labSlot").value,testIndexes:idxs,homeCollection:!!($("#labHome")||{}).checked,notes:$("#labNotes").value});
+    const res=await post("/api/lab-orders",{labId,patientName:name,phone,date:$("#labDate").value,slot:window._labSel.slot,testIndexes:idxs,homeCollection:home,address,notes:$("#labNotes").value});
     const o=res.order;
     openModal(`<div class="success-box"><div class="ok">🧪</div><h2>تم إرسال طلب التحاليل</h2>
     <p class="sub">رقم الطلب: <b>${esc(o.ref)}</b><br>${esc(o.labName||"")} • ${esc(o.date)} ${esc(o.slot)}${o.homeCollection?" • سحب منزلي":""}<br>المجموع: ${fmt(o.total)} — يُدفع في المختبر عند السحب.</p>
     <p class="sub">سيؤكد المختبر طلبك برسالة، وتجده في «طلباتي» من الأعلى. تذكّر تعليمات الصيام إن وُجدت.</p>
     <button class="btn btn-sec" onclick="closeModal()">تم</button></div>`);
     toast("✓ تم طلب التحاليل "+o.ref);
-  } catch(e){ show(e.message); }
+  } catch(e){ show(e.message); if(e.status===409) openLabBooking(labId); }
 };
 window.openPharmacy = async id => {
   openModal('<p class="sub"><span class="spin"></span> جارٍ تحميل بيانات الصيدلية…</p>');
@@ -1560,7 +1670,7 @@ window.submitPharmacyOrder = async pharmacyId => {
 function labOrderCard(o){
   const canC = o.status==="pending"||o.status==="confirmed";
   return `<div class="appt"><div class="row"><b>🧪 ${esc(o.labName||"مختبر")}</b> <span class="meta">${esc(o.ref)}</span> <span class="status st-${o.status==="cancelled"?"cancelled":o.status==="completed"?"confirmed":"pending"}">${LAB_STATUS_AR[o.status]||esc(o.status)}</span></div>
-  <div class="meta">📅 ${esc(o.date)} ${esc(o.slot)} • ${o.homeCollection?"🏠 سحب منزلي":"حضور للمختبر"}${o.sample_status?`<br>${SAMPLE_AR[o.sample_status]||esc(o.sample_status)}`:""}<br>الفحوصات: ${esc((o.tests||[]).map(x=>x.name).join("، "))}<br>المجموع: ${fmt(o.total)} (يُدفع عند السحب)</div>
+  <div class="meta">📅 ${esc(o.date)} ${esc(o.slot)} • ${o.homeCollection?`🏠 سحب منزلي${o.address?`<br>📍 العنوان: ${esc(o.address)}`:""}`:"حضور للمختبر"}${o.sample_status?`<br>${SAMPLE_AR[o.sample_status]||esc(o.sample_status)}`:""}<br>الفحوصات: ${esc((o.tests||[]).map(x=>x.name).join("، "))}<br>المجموع: ${fmt(o.total)} (يُدفع عند السحب)</div>
   <div class="acts">${o.status==="completed"?`<button type="button" class="btn btn-sm" onclick="openLabResults('${esc(o.ref)}',${o.lab_id})">📄 نتائجي والتقييم</button>`:""}${canC?`<button type="button" class="btn btn-sm btn-danger" onclick="cancelLabOrder('${esc(o.ref)}')">إلغاء الطلب</button>`:""}</div>
   </div>`;
 }
