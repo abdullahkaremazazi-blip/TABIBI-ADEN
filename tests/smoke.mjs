@@ -934,4 +934,108 @@ step("admin login + stats + slot validation + create doctor OK");
   step("clinic: review reply + photo + self-schedule + patient file + waitlist OK");
 }
 
+// 18) Phase I3: secretary role, per-weekday slots, capacity>1, per-doctor booking window, video-call rooms
+{
+  await login(doctor.phone);
+  r = await call("POST", "/api/doctor/staff", { phone: "770011122", name: "سكرتيرة العيادة" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  r = await call("POST", "/api/doctor/staff", { phone: "770011122", name: "تكرار" });
+  assert.equal(r.status, 409);
+  r = await call("POST", "/api/doctor/staff", { phone: doctor.phone, name: "رقم الطبيب" });
+  assert.equal(r.status, 409);
+  r = await call("GET", "/api/doctor/staff");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.staff.some((s) => s.phone === "770011122"));
+  const secUser = await login("770011122");
+  assert.equal(secUser.role, "secretary");
+  assert.equal(secUser.doctorId, doctor.id);
+  r = await call("GET", "/api/doctor/summary");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.summary.revenueToday, 0);
+  r = await call("GET", "/api/doctor/appointments?scope=upcoming");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("GET", "/api/doctor/finance?range=all");
+  assert.equal(r.status, 403);
+  r = await call("PATCH", "/api/doctor/profile", { fee: 1 });
+  assert.equal(r.status, 403);
+  r = await call("GET", "/api/doctor/staff");
+  assert.equal(r.status, 403);
+  await login(doctor.phone);
+  const staffId = (await call("GET", "/api/doctor/staff")).json.staff.find((s) => s.phone === "770011122").id;
+  r = await call("DELETE", `/api/doctor/staff/${staffId}`);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  step("secretary: doctor-managed staff CRUD, ops access without finance/settings, removal demotes");
+
+  // per-weekday slots: override one weekday, availability reflects, restore
+  const avW1 = (await call("GET", `/api/doctors/${doctor.id}/availability?days=14`)).json.days;
+  const wDay = avW1[1];
+  assert.ok(wDay && wDay.slots.length >= 1);
+  r = await call("PATCH", "/api/doctor/profile", { weekdaySlots: { [String(wDay.weekday)]: ["08:30 ص"] } });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const avW2 = (await call("GET", `/api/doctors/${doctor.id}/availability?days=14`)).json.days;
+  const wDay2 = avW2.find((d) => d.date === wDay.date);
+  assert.ok(wDay2);
+  assert.deepEqual(wDay2.slots.map((s) => s.time), ["08:30 ص"]);
+  r = await call("PATCH", "/api/doctor/profile", { weekdaySlots: {} });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+
+  // per-doctor booking window: clamp availability, far booking rejected, restore
+  r = await call("PATCH", "/api/doctor/profile", { bookingWindowDays: 2 });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const avW3 = (await call("GET", `/api/doctors/${doctor.id}/availability?days=14`)).json.days;
+  assert.ok(avW3.length <= 2, "window=2 must clamp availability days");
+  cookie = "";
+  const farDate = new Date(Date.now() + 12 * 864e5).toISOString().slice(0, 10);
+  r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "بعيد المدى", phone: "771234567", date: farDate, slot: "09:00 ص" });
+  assert.equal(r.status, 400, JSON.stringify(r.json));
+  await login(doctor.phone);
+  r = await call("PATCH", "/api/doctor/profile", { bookingWindowDays: 14 });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  step("per-weekday slots + per-doctor booking window OK (override, clamp, far-date rejection, restore)");
+
+  // capacity>1 + video rooms on a video-capable doctor
+  const allDocs = (await call("GET", "/api/doctors?limit=100")).json.doctors;
+  const vdoc = allDocs.find((d) => (d.teleconsult || []).includes("video"));
+  assert.ok(vdoc, "need a video-capable doctor in seed");
+  await login(vdoc.phone);
+  r = await call("PATCH", "/api/doctor/profile", { capacityPerSlot: 2 });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const vDays = (await call("GET", `/api/doctors/${vdoc.id}/availability?days=14`)).json.days;
+  let vSlot = null;
+  for (const d of vDays.slice(2)) { const s = d.slots.find((x) => x.available); if (s) { vSlot = { date: d.date, slot: s.time }; break; } }
+  assert.ok(vSlot);
+  cookie = "";
+  r = await call("POST", "/api/bookings", { doctorId: vdoc.id, patientName: "مريض فيديو أ", phone: "771234567", date: vSlot.date, slot: vSlot.slot, consultationType: "video" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const refA = r.json.appointment.ref;
+  r = await call("POST", "/api/bookings", { doctorId: vdoc.id, patientName: "مريض فيديو ب", phone: "779999999", date: vSlot.date, slot: vSlot.slot, consultationType: "video" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  r = await call("POST", "/api/bookings", { doctorId: vdoc.id, patientName: "مريض ثالث", phone: "771234567", date: vSlot.date, slot: vSlot.slot, consultationType: "video" });
+  assert.equal(r.status, 409, JSON.stringify(r.json));
+  r = await call("GET", `/api/appointments/${refA}/call-link?phone=771234567`);
+  assert.equal(r.status, 409);
+  await login(vdoc.phone);
+  r = await call("PATCH", `/api/appointments/${refA}/status`, { status: "confirmed" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  cookie = "";
+  r = await call("GET", `/api/appointments/${refA}/call-link?phone=771234567`);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.url.startsWith(`/call/${refA}?k=`));
+  const callUrl = r.json.url;
+  r = await call("GET", `/api/appointments/${refA}/call-link?phone=799999999`);
+  assert.equal(r.status, 403);
+  r = await call("GET", callUrl);
+  assert.equal(r.status, 403, "patient room must stay closed before appointment day");
+  r = await call("GET", callUrl + "x");
+  assert.equal(r.status, 404);
+  await login(vdoc.phone);
+  const pageRes = await fetch(BASE + callUrl, { headers: { Cookie: cookie } });
+  assert.equal(pageRes.status, 200);
+  const pageText = await pageRes.text();
+  assert.ok(pageText.includes("meet.jit.si"), "doctor must reach the video room page");
+  r = await call("PATCH", "/api/doctor/profile", { capacityPerSlot: 1 });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  step("capacity>1 (2 booked, 3rd rejected) + video room link/page gating OK");
+}
+
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

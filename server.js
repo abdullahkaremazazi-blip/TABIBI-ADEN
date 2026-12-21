@@ -217,18 +217,42 @@ function enrichPharmacyOrder(o) {
   const n = store.getPharmacy(o.pharmacy_id);
   return { ...rest, hasPrescription: !!prescription_key, pharmacyName: n ? n.name : "", pharmacyPhone: n ? n.phone : "", deliveryFee: n ? n.deliveryFee || 0 : 0 };
 }
+function effectiveSlots(doctor, dow) {
+  const ws = doctor.weekday_slots && typeof doctor.weekday_slots === "object" ? doctor.weekday_slots[String(dow)] : null;
+  return Array.isArray(ws) && ws.length ? ws : (doctor.slots || []);
+}
+function bookingWindowDays(doctor) {
+  const w = parseInt((doctor || {}).booking_window_days, 10);
+  return Number.isInteger(w) ? Math.min(60, Math.max(1, w)) : MAX_BOOKING_DAYS;
+}
+function capacityOf(doctor) {
+  const c = parseInt((doctor || {}).capacity_per_slot, 10);
+  return Number.isInteger(c) ? Math.min(10, Math.max(1, c)) : 1;
+}
+function callSecret() {
+  return process.env.CALL_LINK_SECRET || actionSecret();
+}
+function callToken(ref) {
+  return crypto.createHmac("sha256", callSecret()).update("call-token:" + ref).digest("hex").slice(0, 32);
+}
+function callRoom(ref) {
+  return "tabibiaden-" + String(ref).toLowerCase() + "-" + crypto.createHmac("sha256", callSecret()).update("call-room:" + ref).digest("hex").slice(0, 10);
+}
 function availability(doctor, wantDays = 7) {
   const out = [];
+  const win = bookingWindowDays(doctor);
+  const cap = capacityOf(doctor);
   const holidays = new Set(doctor.holidays || []);
   const blocked = new Set((doctor.blocked_slots || []).map((b) => b.date + "|" + b.slot));
-  const taken = new Set(store.bookedSlotsInRange(doctor.id, todayISO(0), todayISO(MAX_BOOKING_DAYS - 1)).map((r) => r.date + "|" + r.slot));
-  const held = new Set(store.activeHoldsInRange(doctor.id, todayISO(0), todayISO(MAX_BOOKING_DAYS - 1)).map((r) => r.date + "|" + r.slot));
-  for (let off = 0; off < MAX_BOOKING_DAYS && out.length < wantDays; off++) {
+  const countOf = (rows) => { const m = new Map(); for (const r of rows) { const k = r.date + "|" + r.slot; m.set(k, (m.get(k) || 0) + 1); } return m; };
+  const taken = countOf(store.bookedSlotsInRange(doctor.id, todayISO(0), todayISO(win - 1)));
+  const held = countOf(store.activeHoldsInRange(doctor.id, todayISO(0), todayISO(win - 1)));
+  for (let off = 0; off < win && out.length < wantDays; off++) {
     const d = parseISODate(todayISO(off));
     if (!d || holidays.has(todayISO(off)) || !(doctor.workdays || []).includes(d.getDay())) continue;
     const date = todayISO(off);
-    const slots = (doctor.slots || []).map((slot) => {
-      let available = !blocked.has(date + "|" + slot) && !taken.has(date + "|" + slot) && !held.has(date + "|" + slot);
+    const slots = effectiveSlots(doctor, d.getDay()).map((slot) => {
+      let available = !blocked.has(date + "|" + slot) && ((taken.get(date + "|" + slot) || 0) + (held.get(date + "|" + slot) || 0)) < cap;
       if (available && off === 0) {
         const h = slotHour(slot);
         if (h !== null && h <= adenHour()) available = false;
@@ -289,8 +313,9 @@ async function notify(ref, kind, appt, doctor) {
   };
   const t = templates[kind] || templates.created;
   const apptLink = ["created", "reminder"].includes(kind) ? actionLink("appt", ref) : "";
+  const callLink = kind === "status" && appt.status === "confirmed" && appt.consultation_type === "video" && process.env.APP_BASE_URL ? `\n📹 رابط مكالمة الفيديو يوم الموعد: ${process.env.APP_BASE_URL}/call/${ref}?k=${callToken(ref)}` : "";
   const jobs = [
-    { channel: "sms", recipient: appt.phone, message: t.patient + (apptLink ? ` للإلغاء بنقرة واحدة دون تسجيل دخول: ${apptLink}` : "") },
+    { channel: "sms", recipient: appt.phone, message: t.patient + callLink + (apptLink ? ` للإلغاء بنقرة واحدة دون تسجيل دخول: ${apptLink}` : "") },
     ...(doctor.whatsapp ? [{ channel: "whatsapp", recipient: doctor.whatsapp, message: t.clinic }] : []),
   ];
   for (const j of jobs) await sendNotification(ref, kind, j);
@@ -428,6 +453,7 @@ async function api(req, res, seg) {
       else if (doc) { role = "doctor"; doctorId = doc.id; }
       else if (lab) { role = "lab"; labId = lab.id; }
       else if (pharm) { role = "pharmacy"; pharmacyId = pharm.id; }
+      if (role === "patient") { const staff = store.getStaffByPhone(phone); if (staff) { role = "secretary"; doctorId = staff.doctor_id; } }
       let u = store.getUserByPhone(phone);
       if (!u) u = store.createUser({ phone, name: cleanStr(body.name, 80), role, doctorId, labId, pharmacyId });
       else if (u.role !== role || (u.doctor_id || null) !== doctorId || (u.lab_id || null) !== labId || (u.pharmacy_id || null) !== pharmacyId) {
@@ -546,15 +572,14 @@ async function api(req, res, seg) {
     const date = cleanStr(body.date, 10), slot = cleanStr(body.slot, 20);
     if (!phone) return fail(req, res, 400, "رقم جوال غير صحيح");
     if (store.isPhoneBlocked(phone)) return fail(req, res, 403, "هذا الرقم محظور من الخدمة — تواصل مع الإدارة لمراجعة الحظر");
-    if (!daysAhead(date, MAX_BOOKING_DAYS)) return fail(req, res, 400, "التاريخ خارج النطاق المتاح");
+    if (!daysAhead(date, bookingWindowDays(d))) return fail(req, res, 400, "التاريخ خارج النطاق المتاح");
     const dt = parseISODate(date);
     if ((d.holidays || []).includes(date) || !(d.workdays || []).includes(dt.getDay())) return fail(req, res, 400, "العيادة مغلقة هذا اليوم");
-    if (!(d.slots || []).includes(slot)) return fail(req, res, 400, "وقت غير متاح لدى هذا الطبيب");
+    if (!effectiveSlots(d, dt.getDay()).includes(slot)) return fail(req, res, 400, "وقت غير متاح لدى هذا الطبيب");
     if ((d.blocked_slots || []).some((b) => b.date === date && b.slot === slot)) return fail(req, res, 400, "هذا الوقت محظور");
     if (date === todayISO(0)) { const h = slotHour(slot); if (h !== null && h <= adenHour()) return fail(req, res, 400, "هذا الوقت مضى اليوم"); }
-    if (store.isSlotTaken(d.id, date, slot)) return fail(req, res, 409, "الوقت محجوز", "SLOT_TAKEN");
-    const existing = store.activeHoldFor(d.id, date, slot);
-    if (existing && existing.phone !== phone) return fail(req, res, 409, "الوقت محجوز مؤقتاً لمريض آخر", "SLOT_HELD");
+    const countsH = store.slotCounts(d.id, date, slot, phone);
+    if (countsH.appts + countsH.holds >= capacityOf(d)) return fail(req, res, 409, "الوقت ممتلئ في هذا الموعد", "SLOT_TAKEN");
     store.deleteHoldsFor(d.id, date, slot, phone); // renew own hold
     const tok = newToken();
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
@@ -563,7 +588,7 @@ async function api(req, res, seg) {
     return sendJson(req, res, 201, { ok: true, holdToken: tok, expiresAt, expiresInMin: 15 });
   }
   if (seg[1] === "bookings" && method === "POST") {
-    if (rateLimited("book:" + ipOf(req), 15, 10 * 60 * 1000)) return fail(req, res, 429, "طلبات كثيرة، انتظر قليلاً");
+    if (rateLimited("book:" + ipOf(req), 30, 10 * 60 * 1000)) return fail(req, res, 429, "طلبات كثيرة، انتظر قليلاً");
     const doctorId = parseInt(body.doctorId, 10);
     const d = store.getDoctor(doctorId);
     if (!d || !d.active) return fail(req, res, 404, "الطبيب غير موجود");
@@ -573,11 +598,11 @@ async function api(req, res, seg) {
     if (!isNonEmptyStr(body.patientName, 2, 80)) return fail(req, res, 400, "أدخل اسم المريض (حرفان على الأقل)");
     if (!phone) return fail(req, res, 400, "رقم جوال يمني غير صحيح — 9 أرقام تبدأ بـ 7 (أو بصيغة +967)");
     if (store.isPhoneBlocked(phone)) return fail(req, res, 403, "هذا الرقم محظور من الخدمة — تواصل مع الإدارة لمراجعة الحظر");
-    if (!daysAhead(date, MAX_BOOKING_DAYS)) return fail(req, res, 400, `التاريخ يجب أن يكون خلال ${MAX_BOOKING_DAYS} يوماً قادمة`);
+    if (!daysAhead(date, bookingWindowDays(d))) return fail(req, res, 400, `التاريخ يجب أن يكون خلال ${bookingWindowDays(d)} يوماً قادمة`);
     const dt = parseISODate(date);
     if ((d.holidays || []).includes(date)) return fail(req, res, 400, "الطبيب في إجازة هذا اليوم");
     if (!(d.workdays || []).includes(dt.getDay())) return fail(req, res, 400, "العيادة مغلقة هذا اليوم (يوم عطلة للطبيب)");
-    if (!(d.slots || []).includes(slot)) return fail(req, res, 400, "وقت غير متاح لدى هذا الطبيب");
+    if (!effectiveSlots(d, dt.getDay()).includes(slot)) return fail(req, res, 400, "وقت غير متاح لدى هذا الطبيب");
     if ((d.blocked_slots || []).some((b) => b.date === date && b.slot === slot)) return fail(req, res, 400, "هذا الوقت محظور لدى العيادة (إجازة/حظر) — اختر وقتاً آخر");
     if (date === todayISO(0)) { const h = slotHour(slot); if (h !== null && h <= adenHour()) return fail(req, res, 400, "هذا الوقت مضى اليوم، اختر وقتاً لاحقاً"); }
     // Service selection (price/duration) + payment method
@@ -595,16 +620,17 @@ async function api(req, res, seg) {
     if (consultationType !== "clinic" && !(d.teleconsult || []).includes(consultationType)) return fail(req, res, 400, "هذا الطبيب لا يقدم هذه الاستشارة عن بُعد حالياً — اختر في العيادة");
     const paymentMethod = body.paymentMethod === undefined ? "cash" : cleanStr(body.paymentMethod, 20);
     if (!["cash", "wallet", "card"].includes(paymentMethod)) return fail(req, res, 400, "طريقة الدفع غير صالحة");
-    // Hold enforcement: another patient's active hold blocks; own token is consumed below.
+    // Hold + capacity enforcement: other patients' holds/appointments fill the slot up to capacity_per_slot.
     let holdRow = null;
     if (body.holdToken) {
       holdRow = store.getHold(sha256(cleanStr(body.holdToken, 80)));
       if (!holdRow || holdRow.expires_at <= new Date().toISOString() || holdRow.doctor_id !== d.id || holdRow.date !== date || holdRow.slot !== slot || holdRow.phone !== phone)
         return fail(req, res, 409, "انتهى الحجز المؤقت لهذا الوقت أو لا يطابقه — أعد اختيار الوقت", "HOLD_INVALID");
-    } else {
-      const held = store.activeHoldFor(d.id, date, slot);
-      if (held) return fail(req, res, 409, "الوقت محجوز مؤقتاً لمريض آخر — اختر وقتاً آخر أو انتظر دقائق", "SLOT_HELD");
     }
+    const counts = store.slotCounts(d.id, date, slot, phone);
+    if (holdRow) { if (counts.appts >= capacityOf(d)) return fail(req, res, 409, "عذراً، امتلأ هذا الوقت للتو — اختر وقتاً آخر", "SLOT_TAKEN"); }
+    else if (counts.appts >= capacityOf(d)) return fail(req, res, 409, "عذراً، تم حجز هذا الوقت للتو — اختر وقتاً آخر", "SLOT_TAKEN");
+    else if (counts.appts + counts.holds >= capacityOf(d)) return fail(req, res, 409, "الوقت محجوز مؤقتاً لمريض آخر — اختر وقتاً آخر أو انتظر دقائق", "SLOT_HELD");
     let ref = bookingRef();
     let appt;
     for (let tries = 0; tries < 5; tries++) {
@@ -639,13 +665,14 @@ async function api(req, res, seg) {
       if (!(transitions[appt.status] || []).includes(to)) return fail(req, res, 409, `لا يمكن نقل الحجز من «${appt.status}» إلى «${to}»`);
       const phone = normalizePhone(body.phone || "");
       const isOwner = (user && user.phone === appt.phone) || (phone && phone === appt.phone);
-      const isDoctorOwn = user && user.role === "doctor" && user.doctor_id === appt.doctor_id;
+      const isDoctorOwn = user && (user.role === "doctor" || user.role === "secretary") && user.doctor_id === appt.doctor_id;
+      const isClinicOwn = isDoctorOwn || (user && user.role === "secretary" && user.doctor_id === appt.doctor_id);
       const isAdmin = user && user.role === "admin";
-      if (to === "cancelled") { if (!isOwner && !isDoctorOwn && !isAdmin) return fail(req, res, 403, "غير مصرّح بإلغاء هذا الحجز"); }
-      else if (!isDoctorOwn && !isAdmin) return fail(req, res, 403, "تحديث حالة الحجز للعيادة أو الإدارة فقط");
+      if (to === "cancelled") { if (!isOwner && !isClinicOwn && !isAdmin) return fail(req, res, 403, "غير مصرّح بإلغاء هذا الحجز"); }
+      else if (!isClinicOwn && !isAdmin) return fail(req, res, 403, "تحديث حالة الحجز للعيادة أو الإدارة فقط");
       if (body.paymentStatus !== undefined) {
-        if (!isDoctorOwn && !isAdmin) return fail(req, res, 403, "تحديث حالة الدفع للعيادة أو الإدارة فقط");
-        if (!["unpaid", "paid_at_clinic"].includes(body.paymentStatus)) return fail(req, res, 400, "حالة دفع غير صالحة");
+        if (!isDoctorOwn && !isAdmin) return fail(req, res, 403, "تحديث حالة الدفع للطبيب أو الإدارة فقط");
+        if (!["unpaid", "paid_at_clinic", "paid_online"].includes(body.paymentStatus)) return fail(req, res, 400, "حالة دفع غير صالحة");
       }
       store.setAppointmentStatus(appt.ref, to);
       audit(user, "appointment.status", "appointment", appt.ref, `${appt.status} -> ${to}`);
@@ -656,6 +683,18 @@ async function api(req, res, seg) {
       if (d && to === "cancelled") notifyWaitlist(d, appt.date, appt.slot);
       return sendJson(req, res, 200, { ok: true, appointment: enrichAppointment(updated) });
     }
+    // GET /api/appointments/:ref/call-link?phone= — secure video-call room link (Phase I3)
+    if (seg.length === 4 && seg[3] === "call-link" && method === "GET") {
+      const appt = store.getAppointmentByRef(cleanStr(seg[2], 20).toUpperCase());
+      if (!appt) return fail(req, res, 404, "الحجز غير موجود");
+      if (appt.consultation_type !== "video") return fail(req, res, 400, "هذا الحجز ليس مكالمة فيديو");
+      if (appt.status !== "confirmed") return fail(req, res, 409, "تتوفر غرفة المكالمة بعد تأكيد العيادة للحجز");
+      const phone = normalizePhone(q.get("phone") || "");
+      const isPatient = (user && user.phone === appt.phone) || (phone && phone === appt.phone);
+      const isClinic = user && (user.role === "doctor" || user.role === "secretary") && user.doctor_id === appt.doctor_id;
+      if (!isPatient && !isClinic && !(user && user.role === "admin")) return fail(req, res, 403, "غير مصرّح بالحصول على رابط المكالمة");
+      return sendJson(req, res, 200, { ok: true, url: `/call/${appt.ref}?k=${callToken(appt.ref)}`, room: callRoom(appt.ref), date: appt.date, slot: appt.slot });
+    }
   }
 
   // ---- appointment thread: secure messages + visit documents ----
@@ -663,7 +702,7 @@ async function api(req, res, seg) {
     const phone = normalizePhone(phoneRaw || "");
     return {
       owner: (user && user.phone === appt.phone) || (phone && phone === appt.phone),
-      doctorOwn: !!(user && user.role === "doctor" && user.doctor_id === appt.doctor_id),
+      doctorOwn: !!(user && (user.role === "doctor" || user.role === "secretary") && user.doctor_id === appt.doctor_id),
       admin: !!(user && user.role === "admin"),
     };
   };
@@ -800,11 +839,11 @@ async function api(req, res, seg) {
     const d = store.getDoctor(appt.doctor_id);
     if (!d || !d.active) return fail(req, res, 404, "الطبيب غير موجود");
     const date = cleanStr(body.date, 10), slot = cleanStr(body.slot, 20);
-    if (!daysAhead(date, MAX_BOOKING_DAYS)) return fail(req, res, 400, `التاريخ يجب أن يكون خلال ${MAX_BOOKING_DAYS} يوماً قادمة`);
+    if (!daysAhead(date, bookingWindowDays(d))) return fail(req, res, 400, `التاريخ يجب أن يكون خلال ${bookingWindowDays(d)} يوماً قادمة`);
     const dt = parseISODate(date);
     if ((d.holidays || []).includes(date)) return fail(req, res, 400, "الطبيب في إجازة هذا اليوم");
     if (!(d.workdays || []).includes(dt.getDay())) return fail(req, res, 400, "العيادة مغلقة هذا اليوم");
-    if (!(d.slots || []).includes(slot)) return fail(req, res, 400, "وقت غير متاح لدى هذا الطبيب");
+    if (!effectiveSlots(d, dt.getDay()).includes(slot)) return fail(req, res, 400, "وقت غير متاح لدى هذا الطبيب");
     if ((d.blocked_slots || []).some((b) => b.date === date && b.slot === slot)) return fail(req, res, 400, "هذا الوقت محظور لدى العيادة");
     if (date === todayISO(0)) { const h = slotHour(slot); if (h !== null && h <= adenHour()) return fail(req, res, 400, "هذا الوقت مضى اليوم"); }
     if (date === appt.date && slot === appt.slot) return fail(req, res, 400, "اختر وقتاً مختلفاً عن الحالي");
@@ -1254,7 +1293,7 @@ async function api(req, res, seg) {
   }
 
   if (seg[1] === "doctor" && seg[2] === "appointments" && method === "GET") {
-    if (!needRole(["doctor", "admin"])) return;
+    if (!needRole(["doctor", "secretary", "admin"])) return;
     const doctorId = user.role === "admin" ? parseInt(q.get("doctorId") || "0", 10) || null : user.doctor_id;
     const scoped = q.get("scope") !== null || q.get("q") !== null || q.get("status") !== null || q.get("page") !== null;
     if (scoped) {
@@ -1270,11 +1309,11 @@ async function api(req, res, seg) {
     return sendJson(req, res, 200, { ok: true, appointments: list.map(enrichAppointment) });
   }
   if (seg[1] === "doctors" && seg[3] === "reviews" && seg[5] === "reply" && method === "PATCH") {
-    if (!needRole(["doctor", "admin"])) return;
+    if (!needRole(["doctor", "secretary", "admin"])) return;
     const doctorId = parseInt(seg[2], 10);
     const reply = cleanStr(body.reply, 500);
     if (reply.length < 2) return fail(req, res, 400, "اكتب رداً من حرفين على الأقل");
-    if (user.role === "doctor" && user.doctor_id !== doctorId) return fail(req, res, 403, "لا يمكنك الرد على تقييمات طبيب آخر");
+    if ((user.role === "doctor" || user.role === "secretary") && user.doctor_id !== doctorId) return fail(req, res, 403, "لا يمكنك الرد على تقييمات عيادة أخرى");
     const row = store.setDoctorReviewReply(Number(seg[4]), doctorId, reply);
     if (!row) return fail(req, res, 404, "التقييم غير موجود لدى هذا الطبيب");
     audit(user, "review.reply", "review", `${doctorId}/${seg[4]}`, "");
@@ -1284,10 +1323,12 @@ async function api(req, res, seg) {
   const resolveDoctorId = (param) => (user.role === "admin" ? parseInt(param || q.get("doctorId") || "0", 10) || null : user.doctor_id);
 
   if (seg[1] === "doctor" && seg[2] === "summary" && method === "GET") {
-    if (!needRole(["doctor", "admin"])) return;
+    if (!needRole(["doctor", "secretary", "admin"])) return;
     const doctorId = resolveDoctorId();
     if (!doctorId) return fail(req, res, 400, "doctorId مطلوب");
-    return sendJson(req, res, 200, { ok: true, summary: store.doctorSummary(doctorId) });
+    const sum = store.doctorSummary(doctorId);
+    if (user.role === "secretary") { sum.revenueToday = 0; sum.revenueWeek = 0; sum.revenueMonth = 0; }
+    return sendJson(req, res, 200, { ok: true, summary: sum });
   }
   if (seg[1] === "doctor" && seg[2] === "finance" && method === "GET") {
     if (!needRole(["doctor", "admin"])) return;
@@ -1305,19 +1346,19 @@ async function api(req, res, seg) {
     return sendJson(req, res, 200, { ok: true, range, from: from || null, to: to || null, ...fin });
   }
   if (seg[1] === "doctor" && seg[2] === "waitlist" && method === "GET") {
-    if (!needRole(["doctor", "admin"])) return;
+    if (!needRole(["doctor", "secretary", "admin"])) return;
     const doctorId = resolveDoctorId();
     if (!doctorId) return fail(req, res, 400, "doctorId مطلوب");
     return sendJson(req, res, 200, { ok: true, entries: store.listWaitlistByDoctor(doctorId) });
   }
   if (seg[1] === "doctor" && seg[2] === "patients" && !seg[3] && method === "GET") {
-    if (!needRole(["doctor", "admin"])) return;
+    if (!needRole(["doctor", "secretary", "admin"])) return;
     const doctorId = resolveDoctorId();
     if (!doctorId) return fail(req, res, 400, "doctorId مطلوب");
     return sendJson(req, res, 200, { ok: true, patients: store.searchDoctorPatients(doctorId, cleanStr(q.get("q") || "", 60)) });
   }
   if (seg[1] === "doctor" && seg[2] === "patients" && seg[3] && method === "GET") {
-    if (!needRole(["doctor", "admin"])) return;
+    if (!needRole(["doctor", "secretary", "admin"])) return;
     const doctorId = resolveDoctorId();
     if (!doctorId) return fail(req, res, 400, "doctorId مطلوب");
     const phone = normalizePhone(seg[3]);
@@ -1334,10 +1375,10 @@ async function api(req, res, seg) {
     return sendJson(req, res, 200, { ok: true, phone, counts, lastVisit: (sorted.find((a) => a.status === "completed") || {}).date || "", appointments: sorted.slice(0, 50).map(enrichAppointment) });
   }
   if (seg[1] === "doctor" && seg[2] === "remind" && seg[3] && method === "POST") {
-    if (!needRole(["doctor", "admin"])) return;
+    if (!needRole(["doctor", "secretary", "admin"])) return;
     const appt = store.getAppointmentByRef(cleanStr(seg[3], 20).toUpperCase());
     if (!appt) return fail(req, res, 404, "الحجز غير موجود");
-    if (user.role === "doctor" && user.doctor_id !== appt.doctor_id) return fail(req, res, 403, "هذا الحجز ليس لعيادتك");
+    if ((user.role === "doctor" || user.role === "secretary") && user.doctor_id !== appt.doctor_id) return fail(req, res, 403, "هذا الحجز ليس لعيادتك");
     if (!["pending", "confirmed"].includes(appt.status)) return fail(req, res, 409, "لا يمكن تذكير حجز بحالة «" + appt.status + "»");
     const d = store.getDoctor(appt.doctor_id);
     if (d) await notify(appt.ref, "reminder", appt, d);
@@ -1370,6 +1411,38 @@ async function api(req, res, seg) {
     return sendJson(req, res, 200, { ok: true });
   }
 
+  // Phase I3: clinic staff (secretaries) management — doctor manages own clinic team
+  if (seg[1] === "doctor" && seg[2] === "staff" && method === "GET") {
+    if (!needRole(["doctor", "admin"])) return;
+    const doctorId = resolveDoctorId();
+    if (!doctorId) return fail(req, res, 400, "doctorId مطلوب");
+    return sendJson(req, res, 200, { ok: true, staff: store.listStaffByDoctor(doctorId) });
+  }
+  if (seg[1] === "doctor" && seg[2] === "staff" && method === "POST") {
+    if (!needRole(["doctor", "admin"])) return;
+    const doctorId = resolveDoctorId(body.doctorId);
+    if (!doctorId) return fail(req, res, 400, "doctorId مطلوب");
+    const phone = normalizePhone(body.phone || "");
+    if (!phone) return fail(req, res, 400, "رقم جوال غير صحيح — 9 أرقام تبدأ بـ 7");
+    if (!isNonEmptyStr(body.name, 2, 80)) return fail(req, res, 400, "اسم الموظف مطلوب (حرفان على الأقل)");
+    if (ADMIN_PHONES.has(phone)) return fail(req, res, 409, "هذا الرقم مشرف منصة ولا يمكن إضافته كسكرتيرة عيادة");
+    if (store.getDoctorByPhone(phone) || store.getLabByPhone(phone) || store.getPharmacyByPhone(phone)) return fail(req, res, 409, "هذا الرقم مسجل لدى منشأة أخرى في المنصة — لا يمكن استعماله لسكرتيرة عيادة");
+    if (store.getStaffByPhone(phone)) return fail(req, res, 409, "هذا الرقم مضاف مسبقاً كسكرتيرة عيادة");
+    let row;
+    try { row = store.addStaff({ doctorId, phone, name: cleanStr(body.name, 80) }); }
+    catch (e) { if (e.code === "STAFF_PHONE_TAKEN") return fail(req, res, 409, "هذا الرقم مضاف مسبقاً كسكرتيرة عيادة"); throw e; }
+    audit(user, "doctor.staff_add", "doctor", doctorId, phone);
+    return sendJson(req, res, 201, { ok: true, staff: row });
+  }
+  if (seg[1] === "doctor" && seg[2] === "staff" && seg[3] && method === "DELETE") {
+    if (!needRole(["doctor", "admin"])) return;
+    const doctorId = user.role === "admin" ? null : user.doctor_id;
+    const ok = store.removeStaff(parseInt(seg[3], 10), doctorId);
+    if (!ok) return fail(req, res, 404, "الموظف غير موجود لدى عيادتك");
+    audit(user, "doctor.staff_remove", "doctor", seg[3], "");
+    return sendJson(req, res, 200, { ok: true });
+  }
+
   // Doctor self-service: holidays, blocked slots, public profile.
   if (seg[1] === "doctor" && (seg[2] === "holidays" || seg[2] === "blocked" || seg[2] === "profile") && method === "PATCH") {
     if (!needRole(["doctor", "admin"])) return;
@@ -1394,7 +1467,7 @@ async function api(req, res, seg) {
       const date = validDate(body.date);
       const slot = cleanStr(body.slot, 20);
       if (!date) return fail(req, res, 400, "تاريخ غير صالح");
-      if (!(doc.slots || []).includes(slot)) return fail(req, res, 400, "الوقت ليس من أوقات دوام هذا الطبيب");
+      const bDt = parseISODate(date); if (!effectiveSlots(doc, bDt.getDay()).includes(slot)) return fail(req, res, 400, "الوقت ليس من أوقات دوام هذا الطبيب");
       let blocked = (doc.blocked_slots || []).filter((b) => !(b.date === date && b.slot === slot));
       if (body.action !== "remove") blocked = [...blocked, { date, slot }];
       const updated = store.setDoctorBlockedSlots(doc.id, blocked);
@@ -1439,6 +1512,24 @@ async function api(req, res, seg) {
       const wd = Array.isArray(body.workdays) ? [...new Set(body.workdays.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6))] : [];
       if (!wd.length) return fail(req, res, 400, "أيام الدوام غير صالحة");
       fields.workdays = wd;
+    }
+    const capIn = body.capacityPerSlot !== undefined ? body.capacityPerSlot : body.capacity_per_slot;
+    if (capIn !== undefined) { const cap = parseInt(capIn, 10); if (!(cap >= 1 && cap <= 10)) return fail(req, res, 400, "سعة الوقت يجب أن تكون بين 1 و10 مرضى"); fields.capacity_per_slot = cap; }
+    const winIn = body.bookingWindowDays !== undefined ? body.bookingWindowDays : body.booking_window_days;
+    if (winIn !== undefined) { const win = parseInt(winIn, 10); if (!(win >= 1 && win <= 60)) return fail(req, res, 400, "نافذة الحجز يجب أن تكون بين 1 و60 يوماً"); fields.booking_window_days = win; }
+    if (body.weekdaySlots !== undefined) {
+      const slotOkW = (s) => { const m = String(s).match(/^(\d{1,2}):(\d{2})\s*(ص|م)$/); return m && +m[1] >= 1 && +m[1] <= 12 && +m[2] <= 59; };
+      const src = body.weekdaySlots && typeof body.weekdaySlots === "object" && !Array.isArray(body.weekdaySlots) ? body.weekdaySlots : null;
+      if (!src) return fail(req, res, 400, "أوقات الأيام غير صالحة");
+      const ws = {};
+      for (const [k, v] of Object.entries(src)) {
+        const dow = parseInt(k, 10);
+        if (!(dow >= 0 && dow <= 6)) return fail(req, res, 400, "يوم غير صالح في أوقات الأيام");
+        const arr = Array.isArray(v) ? [...new Set(v.map((s) => cleanStr(s, 20)).filter(Boolean))] : [];
+        if (arr.length && !arr.every(slotOkW)) return fail(req, res, 400, "صيغة وقت غير صالحة في أوقات الأيام — مثال: 09:00 ص");
+        if (arr.length) ws[String(dow)] = arr;
+      }
+      fields.weekday_slots = ws;
     }
     return sendJson(req, res, 200, { ok: true, doctor: store.updateDoctorProfile(doc.id, fields) });
   }
@@ -1640,6 +1731,21 @@ async function api(req, res, seg) {
         if (!wd.length) return fail(req, res, 400, "أيام الدوام غير صالحة");
         f.workdays = wd;
       }
+      if (body.capacityPerSlot !== undefined) { const cap = parseInt(body.capacityPerSlot, 10); if (!(cap >= 1 && cap <= 10)) return fail(req, res, 400, "سعة الوقت يجب أن تكون بين 1 و10 مرضى"); f.capacity_per_slot = cap; }
+      if (body.bookingWindowDays !== undefined) { const win = parseInt(body.bookingWindowDays, 10); if (!(win >= 1 && win <= 60)) return fail(req, res, 400, "نافذة الحجز يجب أن تكون بين 1 و60 يوماً"); f.booking_window_days = win; }
+      if (body.weekdaySlots !== undefined) {
+        const src = body.weekdaySlots && typeof body.weekdaySlots === "object" && !Array.isArray(body.weekdaySlots) ? body.weekdaySlots : null;
+        if (!src) return fail(req, res, 400, "أوقات الأيام غير صالحة");
+        const ws = {};
+        for (const [k, v] of Object.entries(src)) {
+          const dow = parseInt(k, 10);
+          if (!(dow >= 0 && dow <= 6)) return fail(req, res, 400, "يوم غير صالح في أوقات الأيام");
+          const arr = Array.isArray(v) ? [...new Set(v.map((x) => cleanStr(x, 20)).filter(Boolean))] : [];
+          if (arr.length && !arr.every(slotFmtOk)) return fail(req, res, 400, "صيغة وقت غير صالحة في أوقات الأيام");
+          if (arr.length) ws[String(dow)] = arr;
+        }
+        f.weekday_slots = ws;
+      }
       if (body.services !== undefined) { const c = validateServices(body.services); if (c.error) return fail(req, res, 400, c.error); f.services = c.services; }
       if (body.insurance !== undefined) { const c = validateInsurance(body.insurance); if (c.error) return fail(req, res, 400, c.error); f.insurance = c.insurance; }
       if (body.teleconsult !== undefined) {
@@ -1713,6 +1819,7 @@ async function api(req, res, seg) {
             payments: !!process.env.PAYMENT_WEBHOOK_URL,
             paymentSecret: !!process.env.PAYMENT_WEBHOOK_SECRET,
             actionLinkSecret: !!actionSecret(),
+            callSecret: !!(process.env.CALL_LINK_SECRET || process.env.ACTION_LINK_SECRET || process.env.PAYMENT_WEBHOOK_SECRET),
             appBaseUrl: !!process.env.APP_BASE_URL,
             production: IS_PROD,
             maintenance: store.getSetting("maintenance_mode", "") === "1",
@@ -1895,7 +2002,7 @@ const MANIFEST = {
   ],
 };
 const SW_JS = `
-const CACHE = "tabibi-v3";
+const CACHE = "tabibi-v4";
 const SHELL = ["/", "/icon.svg", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -2106,6 +2213,27 @@ const server = http.createServer(async (req, res) => {
     if (labRoute) return serveLabPage(req, res, parseInt(labRoute[1], 10));
     const pharmRoute = pathname.match(/^\/pharmacy\/(\d+)\/?$/);
     if (pharmRoute) return servePharmacyPage(req, res, parseInt(pharmRoute[1], 10));
+    const callRoute = pathname.match(/^\/call\/([A-Za-z0-9-]+)$/);
+    if (callRoute) {
+      const ref = callRoute[1].toUpperCase();
+      const k = cleanStr(new URL(req.url, "http://x").searchParams.get("k") || "", 64);
+      const page = (title, bodyHtml, status = 200) => {
+        res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+        res.end(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escHtml(title)}</title><style>body{font-family:system-ui,sans-serif;background:#f4f7f5;color:#14302a;margin:0;padding:18px}.card{max-width:880px;margin:0 auto;background:#fff;border-radius:16px;padding:20px;box-shadow:0 4px 24px rgba(0,0,0,.08)}iframe{width:100%;height:540px;border:0;border-radius:12px;background:#0b2b23}h1{font-size:20px;margin-top:0}.meta{color:#5b6b66}</style></head><body><div class="card">${bodyHtml}</div></body></html>`);
+      };
+      const appt = store.getAppointmentByRef(ref);
+      if (!appt || k !== callToken(ref) || appt.consultation_type !== "video") return page("رابط غير صالح", "<h1>🔒 رابط المكالمة غير صالح</h1><p>تأكد من الرابط الكامل المرسل إليك في رسالة التأكيد.</p>", 404);
+      const d = store.getDoctor(appt.doctor_id);
+      if (appt.status === "cancelled") return page("حجز ملغي", "<h1>هذا الحجز ملغي</h1><p>أُلغي الحجز " + escHtml(ref) + " — لن تتم المكالمة. يمكنك الحجز مجدداً من طبيبي عدن.</p>");
+      if (appt.status !== "confirmed") return page("بانتظار التأكيد", "<h1>⏳ بانتظار تأكيد العيادة</h1><p>ستُفتح غرفة المكالمة بعد أن تؤكد العيادة حجزك " + escHtml(ref) + ".</p>");
+      const u = sessionUser(req);
+      const isClinic = !!(u && (((u.role === "doctor" || u.role === "secretary") && u.doctor_id === appt.doctor_id) || u.role === "admin"));
+      if (!isClinic && todayISO(0) !== appt.date) {
+        return page("تفتح يوم الموعد", "<h1>📹 غرفة المكالمة تُفتح يوم الموعد</h1><p>موعدك: <b>" + escHtml(dayLabel(appt.date)) + "</b> الساعة " + escHtml(appt.slot) + "<br>عُد إلى هذا الرابط في ذلك اليوم وسينفتح لك الاتصال.</p>", 403);
+      }
+      const who = isClinic ? "أنت داخل غرفة المكالمة — بانتظار انضمام المريض في وقته." : "أنت داخل غرفة المكالمة — سيظهر الطبيب هنا في وقت الموعد.";
+      return page("مكالمة فيديو — طبيبي عدن", `<h1>📹 استشارة فيديو — ${escHtml(d ? d.name : "طبيبي عدن")}</h1><p class="meta">${escHtml(dayLabel(appt.date))} • الساعة ${escHtml(appt.slot)} • الحجز ${escHtml(ref)}</p><p>${who}</p><iframe src="https://meet.jit.si/${callRoom(ref)}" allow="camera; microphone; fullscreen; display-capture" allowfullscreen title="مكالمة الفيديو"></iframe><p>🔒 المكالمة عبر Jitsi — اسمح بالكاميرا والميكروفون عند الطلب. الرابط خاص بحجزك فقط ولا تُشاركه.</p>`);
+    }
     const photoRoute = pathname.match(/^\/photos\/([A-Za-z0-9._-]+)$/);
     if (photoRoute) {
       const fname = photoRoute[1];
