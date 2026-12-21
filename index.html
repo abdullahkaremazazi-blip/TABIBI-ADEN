@@ -379,7 +379,7 @@ window.openProfile = async id => {
         <div><label class="f" for="rName">اسمك</label><input id="rName" value="${esc(me?me.name:"")}"></div>
         <div><label class="f" for="rPhone">رقم الجوال</label><input id="rPhone" inputmode="tel" value="${esc(me?me.phone:"")}" placeholder="7xxxxxxxx"></div>
         <div><label class="f" for="rRating">التقييم</label><select id="rRating"><option value="5">★★★★★ (5)</option><option value="4">★★★★ (4)</option><option value="3">★★★ (3)</option><option value="2">★★ (2)</option><option value="1">★ (1)</option></select></div>
-        <div><label class="f" for="rRef">الرقم المرجعي للحجز</label><input id="rRef" placeholder="ADN-123456"></div>
+        <div><label class="f" for="rRef">الرقم المرجعي للحجز</label><input id="rRef" placeholder="ADN-12345678"></div>
         <div class="full"><label class="f" for="rComment">تعليقك</label><textarea id="rComment" rows="2"></textarea></div>
       </div>
       <div class="err" id="revErr"></div>
@@ -490,7 +490,7 @@ window.openMine = async () => {
     <h2>📅 حجوزاتي</h2>
     <div class="sub">بحث برقم الحجز ورقم الجوال اللذين حجزت بهما، أو سجّل دخولك لعرض كل حجوزاتك بضغطة واحدة.</div>
     <label class="f" for="lkPhone">رقم الجوال</label><input id="lkPhone" inputmode="tel" value="${esc(savedPhone)}" placeholder="7xxxxxxxx">
-    <label class="f" for="lkRef">الرقم المرجعي</label><input id="lkRef" placeholder="ADN-123456">
+    <label class="f" for="lkRef">الرقم المرجعي</label><input id="lkRef" placeholder="ADN-12345678">
     <div class="err" id="lkErr"></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
       <button class="btn" onclick="lookupGuest()">بحث</button>

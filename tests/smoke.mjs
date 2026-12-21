@@ -28,7 +28,14 @@ async function login(phone) {
   assert.equal(r2.status, 200, "OTP verify failed: " + JSON.stringify(r2.json));
   return r2.json.user; // cookie is now set in module state
 }
-
+async function pickFreeSlot(doctorId) {
+  const r = await call("GET", `/api/doctors/${doctorId}/availability?days=14`);
+  for (const d of r.json.days) {
+    const s = d.slots.find((x) => x.available);
+    if (s) return { date: d.date, slot: s.time };
+  }
+  throw new Error("no free slot in next 14 days");
+}
 const step = (n) => console.log("•", n);
 
 // 1) Health + doctors
@@ -42,26 +49,24 @@ const doctor = r.json.doctors[0];
 step(`doctor list OK (${r.json.count}), first: ${doctor.name}`);
 
 // 2) Pick a real free slot from availability
-r = await call("GET", `/api/doctors/${doctor.id}/availability?days=14`);
-const day = r.json.days.find((d) => d.slots.some((s) => s.available));
-assert.ok(day, "no free slot in next 14 days");
-const slot = day.slots.find((s) => s.available).time;
-step(`free slot: ${day.date} ${slot}`);
+const first = await pickFreeSlot(doctor.id);
+step(`free slot: ${first.date} ${first.slot}`);
 
 // 3) Invalid phone is rejected
-r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "اختبار", phone: "123", date: day.date, slot });
+r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "اختبار", phone: "123", date: first.date, slot: first.slot });
 assert.equal(r.status, 400);
 step("invalid phone rejected (400)");
 
-// 4) Real booking
-r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض اختبار", phone: "+967771234567", date: day.date, slot });
+// 4) Real booking (guest, +967 normalized to 9 digits), 8-digit ref
+r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض اختبار", phone: "+967771234567", date: first.date, slot: first.slot });
 assert.equal(r.status, 201, JSON.stringify(r.json));
 const ref = r.json.appointment.ref;
-assert.equal(r.json.appointment.phone, "771234567"); // +967 normalized
+assert.match(ref, /^ADN-\d{8}$/);
+assert.equal(r.json.appointment.phone, "771234567");
 step("booking created: " + ref);
 
 // 5) Double booking of same slot is blocked
-r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "آخر", phone: "779999999", date: day.date, slot });
+r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "آخر", phone: "779999999", date: first.date, slot: first.slot });
 assert.equal(r.status, 409); assert.equal(r.json.code, "SLOT_TAKEN");
 step("double booking blocked (409 SLOT_TAKEN)");
 
@@ -72,40 +77,53 @@ r = await call("GET", "/api/me/appointments");
 assert.ok(r.json.appointments.some((a) => a.ref === ref), "booking not in mine");
 step("patient OTP login + mine contains booking");
 
-// 7) Verified review (must present booking ref + phone), duplicate blocked
-r = await call("POST", `/api/doctors/${doctor.id}/reviews`, { patientName: "مريض اختبار", phone: "771234567", rating: 5, comment: "تجربة ممتازة", bookingRef: ref });
-assert.equal(r.status, 201, JSON.stringify(r.json));
-r = await call("POST", `/api/doctors/${doctor.id}/reviews`, { patientName: "مريض اختبار", phone: "771234567", rating: 4, bookingRef: ref });
-assert.equal(r.status, 409);
-step("verified review OK, duplicate blocked");
+// 7) Review BEFORE the visit is rejected (regression: competitors invite review after completion)
+r = await call("POST", `/api/doctors/${doctor.id}/reviews`, { patientName: "مريض اختبار", phone: "771234567", rating: 5, comment: "قبل الزيارة", bookingRef: ref });
+assert.equal(r.status, 403, "future-booking review must be rejected, got " + r.status);
+step("review before visit rejected (403)");
 
-// 8) Patient cancels -> slot freed -> rebook same slot works
-r = await call("PATCH", `/api/appointments/${ref}/status`, { status: "cancelled" });
-assert.equal(r.status, 200); assert.equal(r.json.appointment.status, "cancelled");
-cookie = "";
-r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض اختبار", phone: "771234567", date: day.date, slot });
-assert.equal(r.status, 201, "slot was not freed after cancel: " + JSON.stringify(r.json));
-const ref2 = r.json.appointment.ref;
-step("cancel freed the slot, rebooked: " + ref2);
-
-// 9) Doctor login (clinic phone) confirms the booking
+// 8) Doctor login (clinic phone) confirms then completes the visit
 assert.ok(doctor.phone && doctor.phone.length === 9, "doctor phone must be 9 digits: " + doctor.phone);
 const docUser = await login(doctor.phone);
 assert.equal(docUser.role, "doctor"); assert.equal(docUser.doctorId, doctor.id);
 r = await call("GET", "/api/doctor/appointments");
-assert.ok(r.json.appointments.some((a) => a.ref === ref2));
-r = await call("PATCH", `/api/appointments/${ref2}/status`, { status: "confirmed" });
+assert.ok(r.json.appointments.some((a) => a.ref === ref));
+r = await call("PATCH", `/api/appointments/${ref}/status`, { status: "confirmed" });
 assert.equal(r.status, 200); assert.equal(r.json.appointment.status, "confirmed");
-step("doctor OTP login + confirmed booking");
+r = await call("PATCH", `/api/appointments/${ref}/status`, { status: "completed" });
+assert.equal(r.status, 200); assert.equal(r.json.appointment.status, "completed");
+step("doctor OTP login + confirmed + completed booking");
 
-// 10) Admin login + stats + create doctor
+// 9) Verified review AFTER completion works, duplicate blocked
+await login("771234567");
+r = await call("POST", `/api/doctors/${doctor.id}/reviews`, { patientName: "مريض اختبار", phone: "771234567", rating: 5, comment: "تجربة ممتازة", bookingRef: ref });
+assert.equal(r.status, 201, JSON.stringify(r.json));
+r = await call("POST", `/api/doctors/${doctor.id}/reviews`, { patientName: "مريض اختبار", phone: "771234567", rating: 4, bookingRef: ref });
+assert.equal(r.status, 409);
+step("verified review after visit OK, duplicate blocked");
+
+// 10) Cancel frees the slot: book another slot, cancel by phone, rebook it
+const second = await pickFreeSlot(doctor.id);
+cookie = "";
+r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض اختبار", phone: "771234567", date: second.date, slot: second.slot });
+assert.equal(r.status, 201, JSON.stringify(r.json));
+const ref2 = r.json.appointment.ref;
+r = await call("PATCH", `/api/appointments/${ref2}/status`, { status: "cancelled", phone: "771234567" });
+assert.equal(r.status, 200); assert.equal(r.json.appointment.status, "cancelled");
+r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض اختبار", phone: "771234567", date: second.date, slot: second.slot });
+assert.equal(r.status, 201, "slot was not freed after cancel: " + JSON.stringify(r.json));
+step("cancel freed the slot, rebooked: " + r.json.appointment.ref);
+
+// 11) Admin login + stats + invalid-slot rejection + create doctor
 const adminPhone = process.env.ADMIN_PHONE_TEST || "770000000";
 const admin = await login(adminPhone);
 assert.equal(admin.role, "admin", "ADMIN_PHONE_TEST must be in ADMIN_PHONES env (default 770000000)");
 r = await call("GET", "/api/admin/stats");
 assert.ok(r.json.stats.appointments >= 2);
+r = await call("POST", "/api/admin/doctors", { name: "د. أوقات خاطئة", spec: "طب أسنان", gender: "f", area: "المعلا", clinic: "عيادة", phone: "770000124", fee: 100, slots: ["abc", "25:00 ص"] });
+assert.equal(r.status, 400, "invalid slot format must be rejected, got " + r.status);
 r = await call("POST", "/api/admin/doctors", { name: "د. اختبار آلي", spec: "طب أسنان", gender: "f", area: "المعلا", clinic: "عيادة اختبار", phone: "770000123", fee: 9000, slots: ["09:00 ص"], workdays: [0, 1] });
 assert.equal(r.status, 201, JSON.stringify(r.json));
-step("admin login + stats + create doctor OK");
+step("admin login + stats + slot validation + create doctor OK");
 
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

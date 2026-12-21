@@ -273,6 +273,9 @@ async function api(req, res, seg) {
     const appt = store.getAppointmentByRef(ref);
     if (!appt || appt.doctor_id !== d.id || appt.phone !== phone || appt.status === "cancelled")
       return fail(res, 403, "لا يوجد حجز مطابق لهذا الرقم والجوال لدى هذا الطبيب");
+    if (!(appt.status === "completed" || appt.date < todayISO(0)))
+      return fail(res, 403, "يمكن التقييم بعد إتمام الزيارة لدى الطبيب");
+    if (rateLimited("review:" + ipOf(req), 10, 60 * 1000)) return fail(res, 429, "طلبات كثيرة، انتظر قليلاً");
     if (store.reviewByRef(ref)) return fail(res, 409, "سبق تقييم هذا الحجز");
     const review = store.addReview({ doctorId: d.id, patientName: cleanStr(body.patientName, 80), rating, comment: cleanStr(body.comment, 500), bookingRef: ref });
     const count = d.reviews_count + 1;
@@ -320,6 +323,7 @@ async function api(req, res, seg) {
   if (seg[1] === "appointments") {
     // GET /api/appointments/:ref?phone=
     if (seg.length === 3 && method === "GET") {
+      if (rateLimited("lookup:" + ipOf(req), 20, 60 * 1000)) return fail(res, 429, "طلبات كثيرة، انتظر قليلاً");
       const appt = store.getAppointmentByRef(cleanStr(seg[2], 20).toUpperCase());
       const phone = normalizePhone(q.get("phone") || "");
       if (!appt || !phone || appt.phone !== phone) return fail(res, 404, "الحجز غير موجود أو بيانات التحقق غير مطابقة");
@@ -327,6 +331,7 @@ async function api(req, res, seg) {
     }
     // PATCH /api/appointments/:ref/status
     if (seg.length === 4 && seg[3] === "status" && method === "PATCH") {
+      if (rateLimited("status:" + ipOf(req), 30, 60 * 1000)) return fail(res, 429, "طلبات كثيرة، انتظر قليلاً");
       const appt = store.getAppointmentByRef(cleanStr(seg[2], 20).toUpperCase());
       if (!appt) return fail(res, 404, "الحجز غير موجود");
       const to = cleanStr(body.status, 20);
@@ -368,12 +373,18 @@ async function api(req, res, seg) {
     }
     if (seg[2] === "doctors" && method === "POST") {
       const phone = normalizePhone(body.phone || "");
-      const slots = Array.isArray(body.slots) ? body.slots.map((s) => cleanStr(s, 20)).filter(Boolean) : [];
-      const workdays = Array.isArray(body.workdays) ? body.workdays.map(Number).filter((n) => n >= 0 && n <= 6) : [0, 1, 2, 3, 4];
+      const slotOk = (s) => { const m = String(s).match(/^(\d{1,2}):(\d{2})\s*(ص|م)$/); return m && +m[1] >= 1 && +m[1] <= 12 && +m[2] <= 59; };
+      const slots = Array.isArray(body.slots) ? [...new Set(body.slots.map((s) => cleanStr(s, 20)).filter(Boolean))] : [];
+      let workdays = [0, 1, 2, 3, 4];
+      if (body.workdays !== undefined) {
+        workdays = Array.isArray(body.workdays) ? [...new Set(body.workdays.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6))] : [];
+        if (!workdays.length) return fail(res, 400, "أيام الدوام غير صالحة");
+      }
       if (!isNonEmptyStr(body.name, 2, 100) || !isNonEmptyStr(body.spec, 2, 60) || !isNonEmptyStr(body.clinic, 2, 120) || !isNonEmptyStr(body.area, 1, 60))
         return fail(res, 400, "الاسم والتخصص والعيادة والمنطقة مطلوبة");
       if (body.gender && !["m", "f"].includes(body.gender)) return fail(res, 400, "الجنس يجب أن يكون m أو f");
       if (!slots.length) return fail(res, 400, "أضف أوقاتاً متاحة واحدة على الأقل");
+      if (!slots.every(slotOk)) return fail(res, 400, "صيغة وقت غير صالحة — مثال: 09:00 ص أو 04:00 م");
       const fee = parseInt(body.fee, 10);
       if (!(fee >= 0)) return fail(res, 400, "سعر الكشفية غير صحيح");
       const doctor = store.insertDoctor({
