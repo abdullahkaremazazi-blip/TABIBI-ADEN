@@ -1,0 +1,27 @@
+services:
+  tabibi:
+    build: .
+    container_name: tabibi-aden
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "8000"
+      DATABASE_PATH: /app/data/tabibi.db
+      ADMIN_PHONES: "${ADMIN_PHONES:-770000000}"
+      NOTIFY_WEBHOOK_URL: "${NOTIFY_WEBHOOK_URL:-}"
+      NOTIFY_WEBHOOK_TOKEN: "${NOTIFY_WEBHOOK_TOKEN:-}"
+      PAYMENT_WEBHOOK_URL: "${PAYMENT_WEBHOOK_URL:-}"
+      PAYMENT_WEBHOOK_TOKEN: "${PAYMENT_WEBHOOK_TOKEN:-}"
+      PAYMENT_WEBHOOK_SECRET: "${PAYMENT_WEBHOOK_SECRET:-}"
+      PAYMENT_PROVIDER: "${PAYMENT_PROVIDER:-generic}"
+      ACTION_LINK_SECRET: "${ACTION_LINK_SECRET:-}"
+      APP_BASE_URL: "${APP_BASE_URL:-}"
+      COMMISSION_RATE: "${COMMISSION_RATE:-0.05}"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - tabibi-data:/app/data
+      - tabibi-backups:/app/backups
+volumes:
+  tabibi-data:
+  tabibi-backups:

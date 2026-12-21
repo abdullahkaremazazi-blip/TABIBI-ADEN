@@ -1,0 +1,26 @@
+# Example systemd unit. Install:
+#   sudo cp deploy/tabibi.service /etc/systemd/system/tabibi-aden.service
+#   sudo nano /etc/systemd/system/tabibi-aden.service   (adjust paths/secrets)
+#   sudo systemctl daemon-reload && sudo systemctl enable --now tabibi-aden
+[Unit]
+Description=TABIBI ADEN (طبيبي عدن)
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+WorkingDirectory=/opt/tabibi-aden
+Environment=NODE_ENV=production
+Environment=PORT=8000
+Environment=ADMIN_PHONES=770000000
+Environment=NOTIFY_WEBHOOK_URL=
+Environment=NOTIFY_WEBHOOK_TOKEN=
+Environment=DATABASE_PATH=/opt/tabibi-aden/data/tabibi.db
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=3
+ProtectSystem=full
+ReadWritePaths=/opt/tabibi-aden/data /opt/tabibi-aden/backups
+
+[Install]
+WantedBy=multi-user.target
