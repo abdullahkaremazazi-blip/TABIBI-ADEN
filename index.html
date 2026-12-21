@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>طبيبي عدن | TABIBI ADEN</title>
+<meta name="description" content="ابحث عن الأطباء والعيادات في عدن واحجز موعدك بسهولة" />
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#f4f8f7; --card:#fff; --ink:#12312e; --muted:#6b7f7a;
+    --teal:#0e7c6b; --teal-dark:#0a5f52; --teal-soft:#e6f4f1;
+    --amber:#f5a623; --red:#e05252; --line:#dce9e5; --shadow:0 10px 30px rgba(14,124,107,.10);
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;font-family:'Tajawal','Cairo',Tahoma,Arial,sans-serif;background:var(--bg);color:var(--ink)}
+  a{color:inherit;text-decoration:none}
+  button{font-family:inherit;cursor:pointer}
+  /* header */
+  header{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+  .wrap{max-width:1180px;margin:auto;padding:0 18px}
+  .nav{display:flex;align-items:center;gap:16px;padding:14px 0}
+  .logo{display:flex;align-items:center;gap:10px;font-weight:900;font-size:22px;color:var(--teal-dark)}
+  .logo-badge{width:42px;height:42px;border-radius:13px;background:linear-gradient(135deg,var(--teal),#14b89a);color:#fff;display:grid;place-items:center;font-size:22px;box-shadow:var(--shadow)}
+  .logo small{display:block;font-size:11px;letter-spacing:2px;color:var(--muted);font-weight:700}
+  .nav-links{margin-inline-start:auto;display:flex;gap:8px;align-items:center}
+  .nav-links a{padding:8px 14px;border-radius:999px;font-weight:700;color:var(--ink)}
+  .nav-links a:hover{background:var(--teal-soft)}
+  .fav-btn{background:var(--teal-soft);border:1px solid var(--line);padding:9px 16px;border-radius:999px;font-weight:800;color:var(--teal-dark)}
+  /* hero */
+  .hero{background:linear-gradient(135deg,#0a5f52,#0e7c6b 55%,#17a589);color:#fff;padding:44px 0 34px;position:relative;overflow:hidden}
+  .hero:before{content:"✚";position:absolute;font-size:340px;opacity:.07;left:-30px;top:-120px;line-height:1}
+  .hero:after{content:"✚";position:absolute;font-size:200px;opacity:.06;right:12%;bottom:-110px;line-height:1}
+  .hero h1{font-family:'Cairo',sans-serif;font-size:clamp(28px,5vw,46px);margin:0 0 10px;line-height:1.25}
+  .hero p{margin:0 0 24px;font-size:18px;opacity:.92;max-width:640px}
+  .searchbar{background:#fff;border-radius:18px;padding:10px;display:flex;gap:10px;flex-wrap:wrap;box-shadow:0 18px 40px rgba(0,0,0,.18);position:relative;z-index:2}
+  .searchbar input,.searchbar select{border:none;outline:none;font-family:inherit;font-size:16px;padding:12px 14px;border-radius:12px;background:#f3f8f6;flex:1;min-width:160px}
+  .searchbar input:focus,.searchbar select:focus{background:#eaf5f2;box-shadow:inset 0 0 0 2px var(--teal)}
+  .btn{background:var(--teal);color:#fff;border:none;padding:13px 26px;border-radius:12px;font-size:16px;font-weight:800}
+  .btn:hover{background:var(--teal-dark)}
+  .btn-ghost{background:#fff;color:var(--teal-dark);border:1px solid var(--line)}
+  .stats{display:flex;gap:12px;flex-wrap:wrap;margin-top:22px;position:relative;z-index:2}
+  .stat{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);border-radius:14px;padding:12px 18px;min-width:130px}
+  .stat b{font-size:22px;display:block}
+  .stat span{font-size:13px;opacity:.9}
+  /* emergency */
+  .emergency{background:#fff3f0;border-bottom:1px solid #f6d9d2;color:#8a2f22}
+  .emergency .wrap{display:flex;gap:10px;align-items:center;padding-top:10px;padding-bottom:10px;font-weight:700;flex-wrap:wrap}
+  .emergency .dot{width:10px;height:10px;border-radius:50%;background:var(--red);animation:pulse 1.4s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(224,82,82,.5)}70%{box-shadow:0 0 0 9px rgba(224,82,82,0)}100%{box-shadow:0 0 0 0 rgba(224,82,82,0)}}
+  /* specialties */
+  section{padding:28px 0}
+  .sec-head{display:flex;align-items:end;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:16px}
+  .sec-head h2{font-family:'Cairo',sans-serif;margin:0;font-size:26px}
+  .sec-head p{margin:4px 0 0;color:var(--muted)}
+  .chips{display:flex;gap:9px;flex-wrap:wrap}
+  .chip{border:1px solid var(--line);background:#fff;padding:10px 18px;border-radius:999px;font-weight:800;font-size:15px}
+  .chip:hover{border-color:var(--teal)}
+  .chip.active{background:var(--teal);color:#fff;border-color:var(--teal)}
+  .chip .ico{margin-inline-end:6px}
+  /* toolbar */
+  .toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .toolbar select,.toolbar .count{background:#fff;border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-family:inherit;font-weight:700;font-size:14px}
+  /* cards */
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:20px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;transition:transform .15s, box-shadow .15s}
+  .card:hover{transform:translateY(-3px);box-shadow:0 16px 36px rgba(14,124,107,.16)}
+  .card-top{display:flex;gap:14px;align-items:center}
+  .avatar{width:58px;height:58px;border-radius:50%;flex-shrink:0;display:grid;place-items:center;color:#fff;font-weight:900;font-size:20px;background:linear-gradient(135deg,var(--teal),#3aa98f)}
+  .avatar.f{background:linear-gradient(135deg,#c2185b,#ec407a)}
+  .card h3{margin:0;font-size:19px}
+  .spec{color:var(--teal-dark);font-weight:800;font-size:14px}
+  .meta{color:var(--muted);font-size:14px;line-height:1.9}
+  .rating{color:#b97a0c;font-weight:800}
+  .stars{color:var(--amber);letter-spacing:1px}
+  .tags{display:flex;gap:7px;flex-wrap:wrap}
+  .tag{background:var(--teal-soft);color:var(--teal-dark);font-size:12.5px;font-weight:800;padding:5px 11px;border-radius:999px}
+  .tag.amber{background:#fef3dd;color:#8a5c00}
+  .card-foot{display:flex;align-items:center;gap:10px;margin-top:auto;border-top:1px dashed var(--line);padding-top:14px}
+  .fee{font-weight:900}
+  .fee small{color:var(--muted);font-weight:600}
+  .card-foot .btn{margin-inline-start:auto;padding:11px 20px}
+  .icon-btn{width:42px;height:42px;border-radius:50%;border:1px solid var(--line);background:#fff;font-size:18px;line-height:1}
+  .icon-btn.on{background:#ffeef0;border-color:#f3c2c9;color:#d81b3a}
+  .empty{background:#fff;border:1.5px dashed var(--line);border-radius:20px;padding:48px 20px;text-align:center;color:var(--muted)}
+  .empty .big{font-size:46px;display:block;margin-bottom:10px}
+  /* how */
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+  .step{background:#fff;border:1px solid var(--line);border-radius:18px;padding:22px;text-align:center}
+  .step .n{width:46px;height:46px;margin:auto auto 10px;border-radius:50%;background:var(--teal-soft);color:var(--teal-dark);display:grid;place-items:center;font-weight:900;font-size:20px}
+  .step h3{margin:6px 0}
+  .step p{margin:0;color:var(--muted);line-height:1.8}
+  /* modal */
+  .overlay{position:fixed;inset:0;background:rgba(10,40,35,.55);z-index:50;display:none;place-items:center;padding:16px}
+  .overlay.open{display:grid}
+  .modal{background:#fff;border-radius:22px;max-width:520px;width:100%;max-height:92vh;overflow:auto;padding:26px;position:relative;animation:pop .18s ease}
+  @keyframes pop{from{transform:scale(.96);opacity:0}to{transform:scale(1);opacity:1}}
+  .close{position:absolute;inset-inline-end:16px;top:16px;width:36px;height:36px;border-radius:50%;border:1px solid var(--line);background:#fff;font-size:17px}
+  .modal h2{margin:0 0 4px;font-family:'Cairo',sans-serif}
+  .modal .sub{color:var(--muted);margin-bottom:16px}
+  label.f{display:block;font-weight:800;margin:14px 0 6px;font-size:14px}
+  .modal input,.modal select,.modal textarea{width:100%;border:1.5px solid var(--line);border-radius:12px;padding:12px 14px;font-family:inherit;font-size:15px}
+  .modal input:focus,.modal select:focus,.modal textarea:focus{outline:none;border-color:var(--teal)}
+  .slots{display:flex;gap:8px;flex-wrap:wrap}
+  .slot{border:1.5px solid var(--line);background:#fff;border-radius:10px;padding:9px 14px;font-weight:800}
+  .slot.sel{background:var(--teal);color:#fff;border-color:var(--teal)}
+  .slot:disabled{opacity:.35;cursor:not-allowed;text-decoration:line-through}
+  .err{color:#c0392b;font-size:13.5px;font-weight:700;margin-top:6px;display:none}
+  .success-box{text-align:center;padding:10px 0}
+  .success-box .ok{width:76px;height:76px;margin:auto;border-radius:50%;background:#e6f7ee;color:#1e9e57;display:grid;place-items:center;font-size:38px;font-weight:900}
+  .ref{display:inline-block;background:var(--teal-soft);color:var(--teal-dark);font-weight:900;padding:8px 18px;border-radius:999px;margin:10px 0;letter-spacing:1px}
+  footer{border-top:1px solid var(--line);background:#fff;padding:26px 0;color:var(--muted)}
+  footer .wrap{display:flex;gap:14px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+  .toast{position:fixed;bottom:22px;inset-inline-start:50%;transform:translateX(50%) translateY(80px);background:var(--ink);color:#fff;padding:14px 24px;border-radius:14px;font-weight:800;z-index:60;transition:transform .25s;max-width:90vw;text-align:center}
+  .toast.show{transform:translateX(50%) translateY(0)}
+  @media(max-width:640px){ .nav-links a.hide-sm{display:none} .card-foot{flex-wrap:wrap} }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav">
+    <a class="logo" href="#">
+      <span class="logo-badge">✚</span>
+      <span>طبيبي عدن<small>TABIBI ADEN</small></span>
+    </a>
+    <nav class="nav-links">
+      <a href="#specialties" class="hide-sm">التخصصات</a>
+      <a href="#doctors">الأطباء</a>
+      <a href="#how" class="hide-sm">كيف أحجز؟</a>
+      <button class="fav-btn" id="favToggle" type="button">♥ المفضلة (<span id="favCount">0</span>)</button>
+    </nav>
+  </div>
+</header>
+
+<div class="emergency">
+  <div class="wrap">
+    <span class="dot"></span>
+    <span>حالات طارئة؟ توجّه مباشرة إلى أقرب مستشفى — مستشفى الجمهورية التعليمي (كريتر) • مستشفى عدن العام (المنصورة)</span>
+  </div>
+</div>
+
+<div class="hero">
+  <div class="wrap">
+    <h1>صحّتك أولاً… ابحث عن طبيبك في عدن</h1>
+    <p>دليل الأطباء والعيادات في جميع مديريات عدن: المنصورة، خورمكسر، المعلا، كريتر، الشيخ عثمان، دار سعد والبريقة. قارن التقييمات والأسعار واحجز موعدك في دقائق.</p>
+    <form class="searchbar" id="searchForm">
+      <input id="q" type="search" placeholder="🔍 ابحث باسم الطبيب أو العيادة…" />
+      <select id="areaSelect" aria-label="المنطقة">
+        <option value="">كل مناطق عدن</option>
+        <option>المنصورة</option><option>خورمكسر</option><option>المعلا</option>
+        <option>كريتر</option><option>الشيخ عثمان</option><option>دار سعد</option><option>البريقة</option><option>التواهي</option>
+      </select>
+      <button class="btn" type="submit">ابحث الآن</button>
+    </form>
+    <div class="stats">
+      <div class="stat"><b id="statDoctors">0</b><span>طبيب وطبيبة</span></div>
+      <div class="stat"><b id="statSpecs">0</b><span>تخصص طبي</span></div>
+      <div class="stat"><b>8</b><span>مديريات نغطيها</span></div>
+      <div class="stat"><b>24/7</b><span>حجز إلكتروني</span></div>
+    </div>
+  </div>
+</div>
+
+<main class="wrap">
+
+  <section id="specialties">
+    <div class="sec-head">
+      <div><h2>تصفّح حسب التخصص</h2><p>اختر التخصص لعرض الأطباء المتاحين فوراً</p></div>
+    </div>
+    <div class="chips" id="specChips"></div>
+  </section>
+
+  <section id="doctors" style="padding-top:6px">
+    <div class="sec-head">
+      <div><h2>الأطباء المتاحون</h2><p id="resultHint">اختر طبيباً لحجز موعدك</p></div>
+      <div class="toolbar">
+        <span class="count" id="countLabel">0 طبيب</span>
+        <select id="sortSelect" aria-label="الترتيب">
+          <option value="rating">الأعلى تقييماً</option>
+          <option value="reviews">الأكثر مراجعة</option>
+          <option value="feeAsc">السعر: من الأقل</option>
+          <option value="feeDesc">السعر: من الأعلى</option>
+          <option value="exp">الأكثر خبرة</option>
+        </select>
+      </div>
+    </div>
+    <div class="grid" id="grid"></div>
+    <div class="empty" id="empty" hidden>
+      <span class="big">🔍</span>
+      <h3>لا توجد نتائج مطابقة</h3>
+      <p>جرّب تغيير كلمة البحث أو المنطقة أو التخصص</p>
+      <button class="btn btn-ghost" id="resetBtn" type="button">إعادة تعيين الفلاتر</button>
+    </div>
+  </section>
+
+  <section id="how">
+    <div class="sec-head"><div><h2>كيف تحجز موعدك؟</h2><p>ثلاث خطوات بسيطة فقط</p></div></div>
+    <div class="steps">
+      <div class="step"><div class="n">1</div><h3>ابحث واختر</h3><p>ابحث بالاسم أو التخصص أو المنطقة، وقارن التقييمات وأسعار الكشف.</p></div>
+      <div class="step"><div class="n">2</div><h3>اختر الوقت</h3><p>حدّد اليوم والساعة المناسبة من المواعيد المتاحة لدى الطبيب.</p></div>
+      <div class="step"><div class="n">3</div><h3>أكّد الحجز</h3><p>أدخل اسم المريض ورقم الجوال وسيصلك رقم مرجعي لحجزك فوراً.</p></div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>✚ <b style="color:var(--teal-dark)">طبيبي عدن</b> — TABIBI ADEN © 2026</span>
+    <span>البيانات التجريبية للعرض فقط، تأكد من المواعيد والأسعار عند الحجز</span>
+  </div>
+</footer>
+
+<!-- Booking modal -->
+<div class="overlay" id="overlay">
+  <div class="modal" role="dialog" aria-modal="true">
+    <button class="close" id="closeModal" type="button" aria-label="إغلاق">✕</button>
+    <div id="modalBody"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const DOCTORS = [
+  {id:1, name:"د. محمد عبدالله السقاف", spec:"أمراض باطنية", gender:"m", area:"المنصورة", clinic:"عيادة السقاف الطبية", rating:4.8, reviews:214, fee:15000, exp:14, hours:"9ص – 9م", next:"اليوم", tags:["سكر وضغط","جهاز هضمي"]},
+  {id:2, name:"د. أمل خالد باوزير", spec:"طب أطفال", gender:"f", area:"خورمكسر", clinic:"مركز الطفل الصحي", rating:4.9, reviews:327, fee:12000, exp:11, hours:"8ص – 8م", next:"اليوم", tags:["حديثو الولادة","تطعيمات"]},
+  {id:3, name:"د. سارة أحمد العمودي", spec:"نساء وولادة", gender:"f", area:"المعلا", clinic:"مركز العمودي للنساء والولادة", rating:4.9, reviews:401, fee:20000, exp:16, hours:"9ص – 1ظ / 4ع – 9م", next:"غداً", tags:["متابعة حمل","سونار"], featured:true},
+  {id:4, name:"د. عمر فاروق الحداد", spec:"طب أسنان", gender:"m", area:"كريتر", clinic:"عيادات الحداد لطب الأسنان", rating:4.7, reviews:189, fee:18000, exp:9, hours:"10ص – 8م", next:"اليوم", tags:["زراعة أسنان","تقويم"]},
+  {id:5, name:"د. ليلى حسن الشيباني", spec:"أمراض جلدية", gender:"f", area:"المنصورة", clinic:"عيادة الشيباني الجلدية", rating:4.8, reviews:156, fee:15000, exp:10, hours:"4ع – 9م", next:"غداً", tags:["حب شباب","ليزر"]},
+  {id:6, name:"د. يوسف علي باحميش", spec:"أمراض قلب", gender:"m", area:"خورمكسر", clinic:"مركز باحميش للقلب", rating:4.9, reviews:268, fee:25000, exp:18, hours:"9ص – 5م", next:"اليوم", tags:["تخطيط قلب","ضغط الدم"], featured:true},
+  {id:7, name:"د. مريم سالم بلفقيه", spec:"طب عيون", gender:"f", area:"التواهي", clinic:"مركز بلفقيه لطب العيون", rating:4.6, reviews:132, fee:14000, exp:8, hours:"9ص – 8م", next:"اليوم", tags:["مياه بيضاء","قياس نظر"]},
+  {id:8, name:"د. خالد إبراهيم المفلحي", spec:"عظام ومفاصل", gender:"m", area:"الشيخ عثمان", clinic:"عيادة المفلحي للعظام", rating:4.7, reviews:203, fee:16000, exp:13, hours:"8ص – 9م", next:"غداً", tags:["آلام الظهر","إصابات رياضية"]},
+  {id:9, name:"د. نور الدين عبدالرزاق", spec:"أنف وأذن وحنجرة", gender:"m", area:"دار سعد", clinic:"مجمع النور الطبي", rating:4.5, reviews:98, fee:13000, exp:7, hours:"4ع – 10م", next:"اليوم", tags:["جيوب أنفية","منظار"]},
+  {id:10, name:"د. رنا فؤاد القعيطي", spec:"أمراض باطنية", gender:"f", area:"البريقة", clinic:"عيادة القعيطي الطبية", rating:4.6, reviews:121, fee:12000, exp:6, hours:"9ص – 8م", next:"غداً", tags:["غدة درقية","أنيميا"]},
+  {id:11, name:"د. سامح ناصر باجابر", spec:"مخ وأعصاب", gender:"m", area:"المنصورة", clinic:"مركز باجابر للأعصاب", rating:4.8, reviews:176, fee:22000, exp:15, hours:"9ص – 2ظ", next:"بعد غد", tags:["صداع مزمن","صرع"]},
+  {id:12, name:"د. هبة وليد السعدي", spec:"طب أطفال", gender:"f", area:"الشيخ عثمان", clinic:"عيادة السعدي للأطفال", rating:4.7, reviews:244, fee:11000, exp:9, hours:"8ص – 8م", next:"اليوم", tags:["نمو الأطفال","تغذية"]},
+  {id:13, name:"د. طارق عبدالله العولقي", spec:"نساء وولادة", gender:"m", area:"دار سعد", clinic:"مستوصف العولقي التخصصي", rating:4.5, reviews:167, fee:17000, exp:12, hours:"9ص – 9م", next:"غداً", tags:["ولادة طبيعية","قيصرية"]},
+  {id:14, name:"د. منى قاسم باحشوان", spec:"طب أسنان", gender:"f", area:"خورمكسر", clinic:"عيادات باحشوان لطب الأسنان", rating:4.8, reviews:290, fee:16000, exp:12, hours:"10ص – 9م", next:"اليوم", tags:["تركيبات","تبييض"], featured:true},
+  {id:15, name:"د. هشام محمد الزامكي", spec:"أمراض قلب", gender:"m", area:"كريتر", clinic:"عيادة الزامكي للقلب", rating:4.6, reviews:143, fee:21000, exp:11, hours:"4ع – 9م", next:"بعد غد", tags:["إيكو","كشف شامل"]},
+  {id:16, name:"د. أروى جلال النجار", spec:"أمراض جلدية", gender:"f", area:"المعلا", clinic:"مركز النجار للجلدية والتجميل", rating:4.7, reviews:178, fee:15000, exp:8, hours:"9ص – 8م", next:"اليوم", tags:["تساقط شعر","حقن"]},
+];
+
+const SPEC_ICONS = {"الكل":"🩺","أمراض باطنية":"🫀","طب أطفال":"👶","نساء وولادة":"🤰","طب أسنان":"🦷","أمراض جلدية":"✨","أمراض قلب":"❤️","طب عيون":"👁️","عظام ومفاصل":"🦴","أنف وأذن وحنجرة":"👂","مخ وأعصاب":"🧠"};
+
+const state = { spec:"الكل", q:"", area:"", sort:"rating", favOnly:false };
+let favs = new Set(JSON.parse(localStorage.getItem("tabibi-favs")||"[]"));
+let currentDoctor = null, selectedSlot = null;
+
+const $ = s => document.querySelector(s);
+const fmt = n => n.toLocaleString("en-US") + " ر.ي";
+const initials = name => name.replace("د. ","").split(" ").slice(0,2).map(w=>w[0]).join("");
+const stars = r => "★★★★★".slice(0, Math.round(r)) + "☆☆☆☆☆".slice(0, 5-Math.round(r));
+
+function saveFavs(){ localStorage.setItem("tabibi-favs", JSON.stringify([...favs])); $("#favCount").textContent = favs.size; }
+
+function buildChips(){
+  const specs = ["الكل", ...new Set(DOCTORS.map(d=>d.spec))];
+  $("#specChips").innerHTML = specs.map(s =>
+    `<button type="button" class="chip ${state.spec===s?'active':''}" data-spec="${s}"><span class="ico">${SPEC_ICONS[s]||"🩺"}</span>${s}</button>`).join("");
+  document.querySelectorAll(".chip").forEach(c => c.onclick = () => { state.spec = c.dataset.spec; buildChips(); render(); });
+}
+
+function filtered(){
+  let list = DOCTORS.filter(d =>
+    (state.spec==="الكل" || d.spec===state.spec) &&
+    (!state.area || d.area===state.area) &&
+    (!state.favOnly || favs.has(d.id)) &&
+    (!state.q || (d.name+" "+d.clinic+" "+d.spec+" "+d.area).includes(state.q))
+  );
+  const by = {
+    rating:(a,b)=>b.rating-a.rating, reviews:(a,b)=>b.reviews-a.reviews,
+    feeAsc:(a,b)=>a.fee-b.fee, feeDesc:(a,b)=>b.fee-a.fee, exp:(a,b)=>b.exp-a.exp
+  };
+  return list.sort(by[state.sort]||by.rating);
+}
+
+function render(){
+  const list = filtered();
+  $("#grid").innerHTML = list.map(d => `
+    <article class="card">
+      <div class="card-top">
+        <div class="avatar ${d.gender==='f'?'f':''}">${initials(d.name)}</div>
+        <div>
+          <h3>${d.name}</h3>
+          <div class="spec">${SPEC_ICONS[d.spec]||""} ${d.spec}</div>
+          <div class="meta">📍 ${d.area} • ${d.clinic}</div>
+        </div>
+      </div>
+      <div>
+        <span class="stars">${stars(d.rating)}</span>
+        <span class="rating">${d.rating}</span>
+        <span class="meta">(${d.reviews} مراجعة) • خبرة ${d.exp} سنة</span>
+      </div>
+      <div class="tags">
+        ${d.tags.map(t=>`<span class="tag">${t}</span>`).join("")}
+        <span class="tag amber">⏰ أقرب موعد: ${d.next}</span>
+        ${d.featured?'<span class="tag amber">⭐ مميز</span>':""}
+      </div>
+      <div class="meta">🕘 الدوام: ${d.hours}</div>
+      <div class="card-foot">
+        <span class="fee">${fmt(d.fee)} <small>/ كشفية</small></span>
+        <button type="button" class="icon-btn ${favs.has(d.id)?'on':''}" onclick="toggleFav(${d.id},this)" aria-label="المفضلة">♥</button>
+        <button type="button" class="btn" onclick="openBooking(${d.id})">احجز موعد</button>
+      </div>
+    </article>`).join("");
+  $("#empty").hidden = list.length>0;
+  $("#grid").hidden = list.length===0;
+  $("#countLabel").textContent = list.length + (list.length===1 ? " طبيب" : " طبيباً");
+  $("#resultHint").textContent = state.favOnly ? "عرض الأطباء في قائمتك المفضلة" :
+    (state.spec==="الكل" ? "جميع التخصصات في عدن" : "أطباء تخصص: "+state.spec);
+}
+
+window.toggleFav = (id, btn) => {
+  if(favs.has(id)){ favs.delete(id); toast("تمت الإزالة من المفضلة"); }
+  else { favs.add(id); toast("♥ أُضيف إلى المفضلة"); }
+  saveFavs();
+  if(state.favOnly) render(); else if(btn) btn.classList.toggle("on", favs.has(id));
+};
+
+function daySlots(){
+  const all = ["09:00 ص","10:00 ص","11:00 ص","12:00 م","04:00 م","05:00 م","06:00 م","07:00 م","08:00 م"];
+  // deterministic "booked" slots per doctor+day so UI feels real
+  return all.map((t,i)=>({t, taken: ((i*7 + (currentDoctor?currentDoctor.id:0)) % 5)===0}));
+}
+
+window.openBooking = id => {
+  currentDoctor = DOCTORS.find(d=>d.id===id);
+  selectedSlot = null;
+  const d = currentDoctor;
+  const days = [0,1,2,3].map(off=>{
+    const dt = new Date(); dt.setDate(dt.getDate()+off);
+    const label = off===0?"اليوم":off===1?"غداً":dt.toLocaleDateString("ar-YE",{weekday:"long"});
+    return {off,label,date:dt.toLocaleDateString("en-GB")};
+  });
+  $("#modalBody").innerHTML = `
+    <h2>حجز موعد</h2>
+    <div class="sub">${d.name} — ${d.spec} • ${d.clinic} (${d.area})</div>
+    <label class="f">اختر اليوم</label>
+    <select id="daySel">${days.map((x,i)=>`<option value="${i}">${x.label} — ${x.date}</option>`).join("")}</select>
+    <label class="f">اختر الوقت</label>
+    <div class="slots" id="slots"></div>
+    <label class="f" for="pName">اسم المريض</label>
+    <input id="pName" placeholder="مثال: أحمد محمد علي" autocomplete="name">
+    <label class="f" for="pPhone">رقم الجوال</label>
+    <input id="pPhone" placeholder="7xxxxxxxx" inputmode="tel" autocomplete="tel">
+    <label class="f" for="pNote">ملاحظات (اختياري)</label>
+    <textarea id="pNote" rows="2" placeholder="سبب الزيارة أو الأعراض…"></textarea>
+    <div class="err" id="formErr"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:18px;gap:10px;flex-wrap:wrap">
+      <span class="fee">الكشفية: ${fmt(d.fee)}</span>
+      <button class="btn" id="confirmBtn" type="button">تأكيد الحجز ✓</button>
+    </div>`;
+  const drawSlots = () => {
+    $("#slots").innerHTML = daySlots().map(s =>
+      `<button type="button" class="slot ${s.t===selectedSlot?'sel':''}" ${s.taken?"disabled":""} onclick="pickSlot('${s.t}',this)">${s.t}</button>`).join("");
+  };
+  window.pickSlot = (t,el)=>{ selectedSlot=t; document.querySelectorAll(".slot").forEach(x=>x.classList.remove("sel")); el.classList.add("sel"); };
+  $("#daySel").onchange = ()=>{ selectedSlot=null; drawSlots(); };
+  drawSlots();
+  $("#confirmBtn").onclick = confirmBooking;
+  $("#overlay").classList.add("open");
+};
+
+function confirmBooking(){
+  const name = $("#pName").value.trim(), phone = $("#pPhone").value.trim(), err = $("#formErr");
+  const show = m => { err.textContent=m; err.style.display="block"; };
+  if(!name) return show("فضلاً أدخل اسم المريض");
+  if(!/^7\d{8}$/.test(phone.replace(/\s/g,""))) return show("فضلاً أدخل رقم جوال يمني صحيح مكوّن من 9 أرقام يبدأ بـ 7");
+  if(!selectedSlot) return show("فضلاً اختر وقت الموعد");
+  const ref = "ADN-" + Math.floor(100000 + Math.random()*900000);
+  const dayLabel = $("#daySel").selectedOptions[0].textContent;
+  $("#modalBody").innerHTML = `
+    <div class="success-box">
+      <div class="ok">✓</div>
+      <h2>تم استلام حجزك بنجاح</h2>
+      <p class="sub" style="margin:8px 0 0">${name}، موعدك مع ${currentDoctor.name}<br>${dayLabel} • الساعة ${selectedSlot}<br>${currentDoctor.clinic} — ${currentDoctor.area}</p>
+      <div class="ref">رقم الحجز: ${ref}</div>
+      <p class="sub">سنتصل بك على ${phone} لتأكيد الحجز نهائياً.<br>فضلاً احضر قبل الموعد بـ 15 دقيقة مع نتائج الفحوصات السابقة إن وجدت.</p>
+      <button class="btn" onclick="closeBooking()" type="button">تم، شكراً</button>
+    </div>`;
+  toast("✓ تم تأكيد الحجز — رقمك المرجعي " + ref);
+}
+
+window.closeBooking = () => $("#overlay").classList.remove("open");
+$("#closeModal").onclick = closeBooking;
+$("#overlay").addEventListener("click", e => { if(e.target.id==="overlay") closeBooking(); });
+document.addEventListener("keydown", e => { if(e.key==="Escape") closeBooking(); });
+
+let toastTimer;
+function toast(msg){
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(()=>t.classList.remove("show"), 3200);
+}
+
+/* events */
+$("#searchForm").onsubmit = e => { e.preventDefault(); applySearch(); document.querySelector("#doctors").scrollIntoView({behavior:"smooth"}); };
+$("#q").addEventListener("input", e => { state.q = e.target.value.trim(); render(); });
+$("#areaSelect").onchange = e => { state.area = e.target.value; render(); };
+$("#sortSelect").onchange = e => { state.sort = e.target.value; render(); };
+$("#favToggle").onclick = () => {
+  state.favOnly = !state.favOnly;
+  $("#favToggle").style.background = state.favOnly ? "#ffe3e8" : "";
+  if(state.favOnly && favs.size===0) toast("قائمتك المفضلة فارغة — اضغط ♥ على أي طبيب لإضافته");
+  render(); document.querySelector("#doctors").scrollIntoView({behavior:"smooth"});
+};
+$("#resetBtn").onclick = () => {
+  Object.assign(state,{spec:"الكل",q:"",area:"",favOnly:false});
+  $("#q").value=""; $("#areaSelect").value=""; $("#favToggle").style.background="";
+  buildChips(); render();
+};
+function applySearch(){ state.q = $("#q").value.trim(); state.area = $("#areaSelect").value; render(); }
+
+/* init */
+$("#statDoctors").textContent = DOCTORS.length + "+";
+$("#statSpecs").textContent = new Set(DOCTORS.map(d=>d.spec)).size;
+saveFavs(); buildChips(); render();
+</script>
+</body>
+</html>
