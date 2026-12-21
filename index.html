@@ -162,6 +162,7 @@
   @media(max-width:640px){ #installBar{bottom:80px} }
   #burgerBtn{display:none;flex-shrink:0;align-items:center;justify-content:center;background:#fff;border:1.5px solid var(--line);border-radius:12px;padding:8px 10px;color:var(--teal-dark);cursor:pointer}
   #authBtn{flex-shrink:0}
+  .btn-ico{vertical-align:-3px}
   .field-icon{position:relative;flex:1;min-width:150px;display:flex}
   .field-icon>input,.field-icon>select{flex:1;min-width:0;width:100%}
   .field-ico{position:absolute;inset-inline-start:12px;top:50%;transform:translateY(-50%);color:#7d938c;pointer-events:none}
@@ -224,6 +225,7 @@
   .spin{display:inline-block;width:20px;height:20px;border:3px solid var(--teal-soft);border-top-color:var(--teal);border-radius:50%;animation:sp 0.8s linear infinite;vertical-align:-4px}
   @keyframes sp{to{transform:rotate(360deg)}}
 </style>
+<!--TABIBI_CFG-->
 </head>
 <body>
 <div id="printArea" hidden></div>
@@ -237,11 +239,11 @@
       <a href="#labsSection" onclick="switchTab('labs')">المختبرات</a>
       <a href="#pharmSection" onclick="switchTab('pharmacies')">الصيدليات</a>
       <a href="#how">كيف أحجز؟</a>
-      <button class="fav-btn" id="favToggle" type="button">♥ المفضلة (<span id="favCount">0</span>)</button>
-      <button class="user-btn" id="mineBtn" type="button">📅 حجوزاتي</button>
+      <button class="fav-btn" id="favToggle" type="button"><svg class="btn-ico" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 20.5C7 16.5 3.5 13.2 3.5 9.6 3.5 7 5.5 5 8 5c1.7 0 3.2.9 4 2.3.8-1.4 2.3-2.3 4-2.3 2.5 0 4.5 2 4.5 4.6 0 3.6-3.5 6.9-8.5 10.9z"/></svg> المفضلة (<span id="favCount">0</span>)</button>
+      <button class="user-btn" id="mineBtn" type="button"><svg class="btn-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg> حجوزاتي</button>
       <button class="user-btn" id="dashBtn" type="button" hidden>لوحتي</button>
     </nav>
-    <button class="user-btn" id="authBtn" type="button">👤 دخول</button>
+    <button class="user-btn" id="authBtn" type="button"><svg class="btn-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg><span id="authLbl">دخول</span></button>
     <button id="burgerBtn" type="button" aria-label="فتح القائمة" aria-expanded="false" onclick="toggleNavMenu()"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   </div>
 </header>
@@ -438,15 +440,17 @@ function arDate(iso) {
   return rel ? `${rel} — ${s}` : s;
 }
 function arDateTime(iso, slot) { return `${arDate(iso)}${slot ? ` • ${esc(slot)}` : ""}`; }
+const PAY_OFF = !!(window.TABIBI_CFG && window.TABIBI_CFG.payOnline === false);
+const ICO_CAL = '<svg class="btn-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>';
 async function refreshNextAppt() {
   const wrap = $("#nextApptWrap"), mb = $("#mineBtn");
-  if (!me || me.role !== "patient") { if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; } if (mb) mb.innerHTML = "📅 حجوزاتي"; return; }
+  if (!me || me.role !== "patient") { if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; } if (mb) mb.innerHTML = ICO_CAL + " حجوزاتي"; return; }
   try {
     const data = await api("/api/me/appointments");
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Aden", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
     const ups = (data.appointments || []).filter(a => (a.status === "pending" || a.status === "confirmed") && a.date >= today)
       .sort((x, y) => x.date.localeCompare(y.date) || slotMinutes(x.slot) - slotMinutes(y.slot));
-    if (mb) mb.innerHTML = ups.length ? `📅 حجوزاتي <span class="badge">${ups.length}</span>` : "📅 حجوزاتي";
+    if (mb) mb.innerHTML = ups.length ? ICO_CAL + ` حجوزاتي <span class="badge">${ups.length}</span>` : ICO_CAL + " حجوزاتي";
     if (wrap) {
       if (!ups.length) { wrap.hidden = true; wrap.innerHTML = ""; return; }
       const a = ups[0];
@@ -810,7 +814,7 @@ window.confirmBooking = async doctorId => {
       <div class="ref">رقم الحجز: ${esc(a.ref)}</div>
       ${a.insurance_type?`<p class="sub">🛡️ الدفع عبر تأمين <b>${esc(a.insurance_type)}</b>${a.full_price!=null&&a.full_price!==a.price?` — السعر قبل التغطية ${fmt(a.full_price)}، والمستحق عليك ${fmt(a.price)}`:""}. تُسوّى بقية الرسوم مع شركة التأمين.</p>`:""}
       <p class="sub">حُفظت بيانات الحجز في النظام وتصل العيادة إشعاراً بها.<br>رسوم الكشفية ${fmt(a.price)} — يمكنك دفعها الآن إلكترونياً أو عند الحضور في العيادة.</p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button type="button" class="btn" onclick="payOnline('${esc(a.ref)}','${esc(a.phone)}')">💳 ادفع إلكترونياً الآن</button><button type="button" class="btn btn-sec" onclick="openThread('${esc(a.ref)}','${esc(a.phone)}')">💬 مراسلة العيادة ورفع مستندات</button><button type="button" class="btn btn-sec" onclick="shareAppt('${esc(a.ref)}')">📤 شارك رقم الحجز مع العائلة</button></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${PAY_OFF?"":`<button type="button" class="btn" onclick="payOnline('${esc(a.ref)}','${esc(a.phone)}')">💳 ادفع إلكترونياً الآن</button>`}<button type="button" class="btn btn-sec" onclick="openThread('${esc(a.ref)}','${esc(a.phone)}')">💬 مراسلة العيادة ورفع مستندات</button><button type="button" class="btn btn-sec" onclick="shareAppt('${esc(a.ref)}')">📤 شارك رقم الحجز مع العائلة</button></div>
       ${a.doctorWhatsapp?`<a class="btn btn-wa" href="${waLink(a.doctorWhatsapp, waMsg)}" target="_blank" rel="noopener">💬 تأكيد أسرع عبر واتساب العيادة</a>`:""}
       <div style="margin-top:12px"><button class="btn btn-sec" onclick="closeModal()">تم، شكراً</button></div>
     </div>`);
@@ -832,7 +836,7 @@ function apptCard(a, canCancel){
   return `<div class="appt">
     <div class="row"><b>${esc(a.doctorName)}</b> <span class="spec">${esc(a.doctorSpec)}</span> <span class="status st-${esc(a.status)}">${STATUS_AR[a.status]||esc(a.status)}</span> ${payChip}</div>
     <div class="meta">📍 ${esc(a.clinic)} — ${esc(a.area)}<br>📅 ${arDateTime(a.date, a.slot)} • ${TELE_AR(a.consultation_type||"clinic")} • ${a.service_name?esc(a.service_name)+" — ":""}الكشفية ${fmt(a.price)}${a.insurance_type?` • 🛡️ تأمين ${esc(a.insurance_type)}${a.full_price!=null&&a.full_price!==a.price?` (قبل التغطية ${fmt(a.full_price)})`:""}`:""}<br>رقم الحجز: <b>${esc(a.ref)}</b>${a.notes?`<br>ملاحظاتك: ${esc(a.notes)}`:""}</div>
-    <div class="acts">${wa}${canCancel?`<button class="btn btn-sm btn-sec" onclick="openReschedule('${esc(a.ref)}',${a.doctor_id})">تعديل الموعد</button><button class="btn btn-sm btn-danger" onclick="cancelAppt('${esc(a.ref)}')">إلغاء الحجز</button>`:""}<button class="btn btn-sm btn-sec" onclick="openProfile(${a.doctor_id})">ملف الطبيب</button>${a.consultation_type==="video"&&a.status==="confirmed"?`<button type="button" class="btn btn-sm btn-sec" onclick="openCall('${esc(a.ref)}','${phoneFor}')">📹 انضم لمكالمة الفيديو</button>`:""}<button type="button" class="btn btn-sm btn-sec" onclick="openThread('${esc(a.ref)}','${phoneFor}')">💬 الرسائل والمستندات</button>${a.status==="completed"?`<button type="button" class="btn btn-sm btn-sec" onclick="openApptReview('${esc(a.ref)}',${a.doctor_id})">⭐ قيّم زيارتك</button>`:""}${["pending","confirmed","completed"].includes(a.status)?`<button type="button" class="btn btn-sm btn-sec" onclick="shareAppt('${esc(a.ref)}')">📤 شارك الحجز</button>`:""}${["completed","cancelled","no_show"].includes(a.status)?`<button type="button" class="btn btn-sm btn-sec" onclick="openBooking(${a.doctor_id})">🔁 احجز مجدداً</button>`:""}${(a.status!=="cancelled" && a.payment_status!=="paid_online" && a.payment_status!=="paid_at_clinic")?`<button type="button" class="btn btn-sm" onclick="payOnline('${esc(a.ref)}','${phoneFor}')">💳 دفع إلكتروني</button>`:""}</div>
+    <div class="acts">${wa}${canCancel?`<button class="btn btn-sm btn-sec" onclick="openReschedule('${esc(a.ref)}',${a.doctor_id})">تعديل الموعد</button><button class="btn btn-sm btn-danger" onclick="cancelAppt('${esc(a.ref)}')">إلغاء الحجز</button>`:""}<button class="btn btn-sm btn-sec" onclick="openProfile(${a.doctor_id})">ملف الطبيب</button>${a.consultation_type==="video"&&a.status==="confirmed"?`<button type="button" class="btn btn-sm btn-sec" onclick="openCall('${esc(a.ref)}','${phoneFor}')">📹 انضم لمكالمة الفيديو</button>`:""}<button type="button" class="btn btn-sm btn-sec" onclick="openThread('${esc(a.ref)}','${phoneFor}')">💬 الرسائل والمستندات</button>${a.status==="completed"?`<button type="button" class="btn btn-sm btn-sec" onclick="openApptReview('${esc(a.ref)}',${a.doctor_id})">⭐ قيّم زيارتك</button>`:""}${["pending","confirmed","completed"].includes(a.status)?`<button type="button" class="btn btn-sm btn-sec" onclick="shareAppt('${esc(a.ref)}')">📤 شارك الحجز</button>`:""}${["completed","cancelled","no_show"].includes(a.status)?`<button type="button" class="btn btn-sm btn-sec" onclick="openBooking(${a.doctor_id})">🔁 احجز مجدداً</button>`:""}${(!PAY_OFF && a.status!=="cancelled" && a.payment_status!=="paid_online" && a.payment_status!=="paid_at_clinic")?`<button type="button" class="btn btn-sm" onclick="payOnline('${esc(a.ref)}','${phoneFor}')">💳 دفع إلكتروني</button>`:""}</div>
   </div>`;
 }
 // ---- Phase L3: share booking, rebook/reorder, unified search ----
@@ -905,7 +909,7 @@ window.openThread = async (ref, phone) => {
       <input type="file" id="docFile" accept=".pdf,image/png,image/jpeg" style="border:1.5px solid var(--line);border-radius:12px;padding:10px;width:100%">
       <div class="hint">تُحفظ المستندات مقيدة بأنها لا تصل إلا لك ولعيادتك والإدارة. لا ترفع صوراً لحالات طارئة — هذه للمواعيد المجدولة.</div>
       <button type="button" class="btn btn-sec" style="margin-top:10px" onclick="uploadThreadDoc()">رفع المستند</button>
-      ${a.payment_status!=="paid_online" && a.payment_status!=="paid_at_clinic" ? `<div style="margin-top:16px"><button type="button" class="btn" onclick="payOnline('${esc(ref)}','${esc(ph)}')">💳 دفع الكشفية إلكترونياً ${fmt(a.price||0)}</button></div>` : ""}
+      ${!PAY_OFF && a.payment_status!=="paid_online" && a.payment_status!=="paid_at_clinic" ? `<div style="margin-top:16px"><button type="button" class="btn" onclick="payOnline('${esc(ref)}','${esc(ph)}')">💳 دفع الكشفية إلكترونياً ${fmt(a.price||0)}</button></div>` : ""}
     `, true);
     const box=$("#threadMsgs"); if(box) box.scrollTop=box.scrollHeight;
   } catch(e){ openModal(`<h2>💬 محادثة الحجز</h2><p class="sub">${esc(e.message)}</p><button class="btn btn-sec" onclick="closeModal()">إغلاق</button>`); }
@@ -930,6 +934,7 @@ window.uploadThreadDoc = async () => {
   } catch(e){ show(e.message); }
 };
 window.payOnline = async (ref, phone) => {
+  if (PAY_OFF) { toast("الدفع الإلكتروني متوقف حالياً — الدفع عند الحضور في العيادة"); return; }
   const ph = phone || (me?me.phone:"") || localStorage.getItem("tabibi-phone") || "";
   try {
     const res = await post("/api/payments/initiate", {ref, phone:ph, method:"wallet"});
@@ -1030,9 +1035,9 @@ function updateAuthUI(){
   const b=$("#authBtn"), dash=$("#dashBtn");
   if (me) {
     const roleAr = me.role==="admin"?"مشرف":me.role==="doctor"?"طبيب":me.role==="secretary"?"استقبال العيادة":me.role==="lab"?"مختبر":me.role==="pharmacy"?(me.pharmacyStaff?"موظف استقبال":"صيدلية"):"مريض";
-    b.textContent = "👤 " + (me.name||me.phone) + " ("+roleAr+") — خروج";
+    const bl=b.querySelector("#authLbl"); (bl||b).textContent = (me.name||me.phone) + " ("+roleAr+") — خروج";
     b.classList.add("logged");
-    dash.textContent = me.role==="admin"?"🛡️ لوحة الإدارة":me.role==="lab"?"🧪 لوحة المختبر":me.role==="pharmacy"?"💊 لوحة الصيدلية":"لوحتي";
+    dash.textContent = me.role==="admin"?"لوحة الإدارة":me.role==="lab"?"لوحة المختبر":me.role==="pharmacy"?"لوحة الصيدلية":"لوحتي";
     b.onclick = async () => { if(confirm("تسجيل الخروج؟")) { try{await post("/api/auth/logout",{});}catch(e){} me=null; updateAuthUI(); toast("تم الخروج"); } };
     dash.hidden = !(me.role==="doctor"||me.role==="secretary"||me.role==="admin"||me.role==="lab"||me.role==="pharmacy");
     if (me.role==="doctor" || me.role==="secretary") refreshDashBadge();
@@ -1040,8 +1045,8 @@ function updateAuthUI(){
     if (me.role==="pharmacy") refreshPharmacyBadge();
     if (me.role==="patient") refreshNextAppt();
   } else {
-    b.textContent="👤 دخول"; b.classList.remove("logged"); b.onclick=()=>openAuth(); dash.hidden=true;
-    const nw=$("#nextApptWrap"); if(nw){ nw.hidden=true; nw.innerHTML=""; } const mbx=$("#mineBtn"); if(mbx) mbx.innerHTML="📅 حجوزاتي";
+    const bl2=b.querySelector("#authLbl"); if(bl2) bl2.textContent="دخول"; else b.textContent="دخول"; b.classList.remove("logged"); b.onclick=()=>openAuth(); dash.hidden=true;
+    const nw=$("#nextApptWrap"); if(nw){ nw.hidden=true; nw.innerHTML=""; } const mbx=$("#mineBtn"); if(mbx) mbx.innerHTML=ICO_CAL+" حجوزاتي";
   }
 }
 window.openAuth = () => {
@@ -2548,6 +2553,8 @@ async function admOverview(body) {
     if (c.production && !c.payments) warns.push("بوابة الدفع الإلكتروني غير مفعّلة (PAYMENT_WEBHOOK_URL)");
     if (c.production && !c.paymentSecret) warns.push("سر ويبهوك الدفع مفقود — الدفع الإلكتروني سيُرفض في الإنتاج");
     if (c.production && !c.actionLinkSecret) warns.push("سر روابط الإلغاء مفقود — روابط الإلغاء من واتساب معطّلة في الإنتاج");
+    if (c.production && !c.otpSecret) warns.push("OTP_SECRET غير مضبوط — يُستخدم سر تجزئة مؤقت لكل تشغيل (الرموز المُصدَرة تُبطَل عند إعادة التشغيل)");
+    if (c.production && !c.callSecret) warns.push("CALL_LINK_SECRET مفقود — مكالمات الفيديو معطلة في الإنتاج");
     if (!c.appBaseUrl) warns.push("APP_BASE_URL غير مضبوط — روابط الإلغاء قد تُبنى على localhost بدل نطاقك");
     if (c.maintenance) warns.push("وضع الصيانة مفعّل الآن — الحجوزات والطلبات مجمّدة للمرضى (يُدار من تبويب «إعلانات وبث»)");
     if (h.notifications.failed > 0) warns.push(`${h.notifications.failed} إشعار فاشل التسليم — راجع تبويب «التدقيق والإشعارات»`);
@@ -3000,7 +3007,7 @@ async function admLogs(body) {
       <input id="admNotifRef" type="search" placeholder="مرجع الحجز/الطلب (مثال ADN-…)" value="${esc(ADM.notif.ref)}" style="min-width:200px" onkeydown="if(event.key==='Enter'){event.preventDefault();admNotifFilter();}">
       <button type="button" class="btn btn-sm" onclick="admNotifFilter()">🔍 فلترة</button>
     </div>
-    ${notifs.length ? notifs.map((n) => `<div class="appt"><div class="row"><b>#${n.id}</b><span>${n.channel === "whatsapp" ? "واتساب 💬" : esc(n.channel)}</span><span class="meta">${esc(n.recipient)}</span><span class="status ${n.status === "sent" ? "st-confirmed" : n.status === "failed" ? "st-cancelled" : "st-pending"}">${esc(n.status)} • محاولات: ${n.attempts}</span></div><div class="meta">${esc(n.appointment_ref || "—")} • ${esc(n.kind || "")} • ${esc((n.message || "").slice(0, 110))}</div>${n.status !== "sent" ? `<div class="acts"><button type="button" class="btn btn-sm btn-sec" onclick="admResendNotif(${n.id})">↻ إعادة إرسال الآن</button></div>` : ""}</div>`).join("") : '<p class="sub">لا إشعارات مطابقة</p>'}`;
+    ${notifs.length ? notifs.map((n) => `<div class="appt"><div class="row"><b>#${n.id}</b><span>${n.channel === "whatsapp" ? "واتساب 💬" : esc(n.channel)}</span><span class="meta">${esc(n.recipient)}</span><span class="status ${n.status === "sent" ? "st-confirmed" : n.status === "failed" ? "st-cancelled" : "st-pending"}">${({queued:"بالطابور ⏳",sent:"تم الإرسال ✓",failed:"فشل التسليم ✗"})[n.status] || esc(n.status)} • محاولات: ${n.attempts}</span></div><div class="meta">${esc(n.appointment_ref || "—")} • ${esc(n.kind || "")} • ${esc((n.message || "").slice(0, 110))}</div>${n.status !== "sent" ? `<div class="acts"><button type="button" class="btn btn-sm btn-sec" onclick="admResendNotif(${n.id})">↻ إعادة إرسال الآن</button></div>` : ""}</div>`).join("") : '<p class="sub">لا إشعارات مطابقة</p>'}`;
 }
 
 // ---------------------------------------------------------------- blocked phones + waitlist

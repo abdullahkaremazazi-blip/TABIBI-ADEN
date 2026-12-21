@@ -1532,7 +1532,7 @@ step("admin login + stats + slot validation + create doctor OK");
   const swRes = await fetch(BASE + "/sw.js");
   assert.equal(swRes.status, 200);
   const swText = await swRes.text();
-  assert.ok(swText.includes('const CACHE = "tabibi-v16"'), "SW must be v15");
+  assert.ok(swText.includes('const CACHE = "tabibi-v17"'), "SW must be v15");
   assert.ok(swText.includes('cache: "no-cache"'), "SW must bypass HTTP cache for HTML");
   const idxRes = await fetch(BASE + "/");
   assert.equal(idxRes.status, 200);
@@ -1541,7 +1541,7 @@ step("admin login + stats + slot validation + create doctor OK");
   const idxText = await idxRes.text();
   assert.ok(idxText.includes("@media(max-width:1024px)"), "1024px hamburger media query must be served");
   assert.ok(idxText.includes('id="burgerBtn"'), "burger button must be served");
-  step("Freshness: SW v16 + HTML cache-bypass + no-store index + 1024px media query served");
+  step("Freshness: SW v17 + HTML cache-bypass + no-store index + 1024px media query served");
 
   // ---- §30 Audit fixes: call-secret fail-closed guard (marker), timeline scroll, unified-search SVG ----
   const homeRes6 = await fetch(BASE + "/");
@@ -1553,6 +1553,44 @@ step("admin login + stats + slot validation + create doctor OK");
   const callBad = await fetch(BASE + "/call/ADN-00000000?k=x");
   assert.equal(callBad.status, 404, "invalid call ref still 404 (guard must not break normal flow)");
   step("Audit fixes: timeline overflow contained, unified-search SVG, call route intact");
+
+  // ---- §31 P1/P2: security headers, OTP HMAC, secret separation+call limit, SVG header icons, offline page, toggles ----
+  const swRes2 = await fetch(BASE + "/sw.js");
+  const swText2 = await swRes2.text();
+  assert.ok(swText2.includes('const CACHE = "tabibi-v17"'), "SW must be v17");
+  assert.ok(swText2.includes("أنت غير متصل بالإنترنت"), "SW must carry the Arabic offline page");
+  const hdrRes = await fetch(BASE + "/");
+  const csp = hdrRes.headers.get("content-security-policy") || "";
+  assert.ok(csp.includes("default-src 'self'"), "CSP must be present");
+  assert.ok((hdrRes.headers.get("x-content-type-options") || "").includes("nosniff"), "nosniff must be present");
+  assert.ok(!/^DENY$/i.test(hdrRes.headers.get("x-frame-options") || ""), "dev preview must stay frameable (DENY is prod-only)");
+  const homeRes7 = await fetch(BASE + "/");
+  const homeText7 = await homeRes7.text();
+  assert.ok(homeText7.includes('class="btn-ico"'), "header SVG icons present");
+  assert.ok(homeText7.includes('id="authLbl"'), "auth label span present");
+  assert.ok(homeText7.includes("M12 20.5C7 16.5"), "heart SVG present");
+  assert.ok(!homeText7.includes("👤 دخول"), "user emoji removed from auth button");
+  assert.ok(!homeText7.includes("♥ المفضلة"), "heart emoji removed from favorites button");
+  assert.ok(!homeText7.includes(">📅 حجوزاتي</button>"), "calendar emoji removed from mine button");
+  assert.ok(homeText7.includes("بالطابور ⏳"), "admin notification statuses arabized");
+  assert.ok(homeText7.includes("window.TABIBI_CFG") === false || homeText7.includes("<!--TABIBI_CFG-->"), "pay config placeholder present (injection seam)");
+  step("P1/P2 markers: CSP+nosniff headers, SW v17 offline page, SVG header icons, arabized admin statuses");
+
+  let saw429 = false;
+  for (let i = 0; i < 35; i++) {
+    const cr = await fetch(BASE + "/call/ADN-11111111?k=x");
+    if (cr.status === 429) { saw429 = true; break; }
+    await cr.text();
+  }
+  assert.ok(saw429, "/call must rate-limit after 30/min");
+  step("P1: /call rate limited (429 after burst)");
+
+  await login("770000000");
+  r = await call("GET", "/api/admin/health");
+  assert.equal(r.status, 200);
+  assert.ok("otpSecret" in r.json.health.config, "health config exposes otpSecret");
+  assert.equal(r.json.health.config.onlinePay, true, "online pay enabled by default");
+  step("P1/P2: health config exposes otpSecret + onlinePay flags");
 }
 
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

@@ -12,6 +12,11 @@ const { sha256, normalizePhone, intlPhone, todayISO, parseISODate, daysAhead, cl
 const PORT = process.env.PORT || 8000;
 const HOST = "0.0.0.0";
 const IS_PROD = process.env.NODE_ENV === "production";
+const CSP_BASE = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; frame-src https://meet.jit.si; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'";
+const CSP_PROD = CSP_BASE + "; frame-ancestors 'none'";
+const OTP_SECRET_RESOLVED = process.env.OTP_SECRET || (IS_PROD ? crypto.randomBytes(32).toString("hex") : "dev-otp-secret");
+if (IS_PROD && !process.env.OTP_SECRET) console.warn("[boot] OTP_SECRET غير مضبوط — يُستخدم سر تجزئة OTP مؤقت لكل تشغيل (أضف OTP_SECRET للإنتاج)");
+function otpHashFor(phone, code) { return crypto.createHmac("sha256", OTP_SECRET_RESOLVED).update(phone + ":" + code).digest("hex"); }
 const MAX_BOOKING_DAYS = 14;
 const SESSION_DAYS = 30;
 const ADMIN_PHONES = new Set((process.env.ADMIN_PHONES || "770000000").split(",").map((p) => normalizePhone(p.trim())).filter(Boolean));
@@ -185,7 +190,7 @@ function baseUrl(req) {
   return `http://127.0.0.1:${PORT}`;
 }
 function actionSecret() {
-  return process.env.ACTION_LINK_SECRET || process.env.PAYMENT_WEBHOOK_SECRET || (IS_PROD ? "" : "dev-action-secret");
+  return process.env.ACTION_LINK_SECRET || (IS_PROD ? "" : "dev-action-secret");
 }
 function makeActionToken(type, ref) {
   const secret = actionSecret();
@@ -253,7 +258,7 @@ function capacityOf(doctor) {
   return Number.isInteger(c) ? Math.min(10, Math.max(1, c)) : 1;
 }
 function callSecret() {
-  return process.env.CALL_LINK_SECRET || actionSecret();
+  return process.env.CALL_LINK_SECRET || (IS_PROD ? "" : "dev-call-secret");
 }
 function callToken(ref) {
   return crypto.createHmac("sha256", callSecret()).update("call-token:" + ref).digest("hex").slice(0, 32);
@@ -502,9 +507,9 @@ async function api(req, res, seg) {
       if (rateLimited("otp:" + phone, 3, 10 * 60 * 1000) || rateLimited("otpip:" + ipOf(req), 10, 60 * 60 * 1000))
         return fail(req, res, 429, "طلبات كثيرة، انتظر قليلاً ثم حاول مجدداً");
       const code = newOtp();
-      store.saveOtp(phone, sha256(phone + ":" + code), new Date(Date.now() + 5 * 60 * 1000).toISOString());
+      store.saveOtp(phone, otpHashFor(phone, code), new Date(Date.now() + 5 * 60 * 1000).toISOString());
       const msg = `رمزك في طبيبي عدن: ${code}. لا تشاركه مع أحد.`;
-      const id = store.addNotification({ ref: null, channel: "whatsapp", recipient: phone, message: msg, status: "queued" });
+      const id = store.addNotification({ ref: null, kind: "otp", channel: "whatsapp", recipient: phone, message: msg, status: "queued" });
       const ok = await postWebhook({ kind: "otp", channel: "whatsapp", recipient: phone, message: msg });
       store.setNotificationStatus(id, ok ? "sent" : "queued");
       console.log(`[otp] ${phone}: ${ok ? "sent via webhook" : IS_PROD ? "queued (configure WhatsApp provider)" : "dev code issued"}`);
@@ -518,7 +523,7 @@ async function api(req, res, seg) {
       if (!otp) return fail(req, res, 400, "لا يوجد رمز طلب مؤخراً، اطلب رمزاً جديداً");
       if (otp.expires_at < new Date().toISOString()) { store.deleteOtp(phone); return fail(req, res, 400, "انتهت صلاحية الرمز، اطلب رمزاً جديداً"); }
       if (otp.attempts >= 5) return fail(req, res, 429, "محاولات كثيرة، اطلب رمزاً جديداً");
-      if (sha256(phone + ":" + code) !== otp.code_hash) { store.bumpOtpAttempts(phone); return fail(req, res, 401, "الرمز غير صحيح"); }
+      if (otpHashFor(phone, code) !== otp.code_hash) { store.bumpOtpAttempts(phone); return fail(req, res, 401, "الرمز غير صحيح"); }
       store.deleteOtp(phone);
       // Resolve role: env admins > doctors > labs > pharmacies > patients (by registered phone).
       let role = "patient", doctorId = null, labId = null, pharmacyId = null, labStaff = 0, pharmacyStaff = 0;
@@ -869,6 +874,7 @@ async function api(req, res, seg) {
   // ---- online payments via a generic signed-webhook provider ----
   if (seg[1] === "payments" && seg[2] === "initiate" && method === "POST") {
     if (rateLimited("pay:" + ipOf(req), 10, 60 * 1000)) return fail(req, res, 429, "طلبات كثيرة، انتظر قليلاً");
+    if (process.env.DISABLE_ONLINE_PAY === "true") return fail(req, res, 503, "الدفع الإلكتروني متوقف حالياً — الدفع عند الحضور في العيادة", "PAYMENTS_DISABLED");
     const appt = store.getAppointmentByRef(cleanStr(body.ref, 20).toUpperCase());
     if (!appt) return fail(req, res, 404, "الحجز غير موجود");
     const acc = threadAccess(appt, body.phone);
@@ -2164,7 +2170,9 @@ async function api(req, res, seg) {
             payments: !!process.env.PAYMENT_WEBHOOK_URL,
             paymentSecret: !!process.env.PAYMENT_WEBHOOK_SECRET,
             actionLinkSecret: !!actionSecret(),
-            callSecret: !!(process.env.CALL_LINK_SECRET || process.env.ACTION_LINK_SECRET || process.env.PAYMENT_WEBHOOK_SECRET),
+            callSecret: !!process.env.CALL_LINK_SECRET,
+            otpSecret: !!process.env.OTP_SECRET,
+            onlinePay: process.env.DISABLE_ONLINE_PAY !== "true",
             appBaseUrl: !!process.env.APP_BASE_URL,
             production: IS_PROD,
             maintenance: store.getSetting("maintenance_mode", "") === "1",
@@ -2347,8 +2355,9 @@ const MANIFEST = {
   ],
 };
 const SW_JS = `
-const CACHE = "tabibi-v16";
+const CACHE = "tabibi-v17";
 const SHELL = ["/", "/icon.svg", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
+const OFFLINE_HTML = \`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>طبيبي عدن — غير متصل</title><style>body{font-family:system-ui,sans-serif;background:#f4f8f7;color:#12312e;margin:0;display:grid;place-items:center;min-height:100vh;text-align:center;padding:20px}.card{max-width:480px}.big{font-size:54px}h1{color:#0a5f52}button{background:#0e7c6b;color:#fff;border:none;padding:12px 26px;border-radius:12px;font:inherit;font-weight:800;cursor:pointer}</style></head><body><div class="card"><div class="big">📡</div><h1>أنت غير متصل بالإنترنت</h1><p>تعذّر تحميل طبيبي عدن الآن. تحقق من اتصالك ثم أعد المحاولة — حجوزاتك محفوظة بأمان وستعود فور عودة الاتصال.</p><button onclick="location.reload()">↻ إعادة المحاولة</button></div></body></html>\`;
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
@@ -2368,7 +2377,7 @@ self.addEventListener("fetch", (e) => {
     } catch (err) {
       const cached = await caches.match(e.request, { ignoreSearch: true });
       if (cached) return cached;
-      if (e.request.mode === "navigate") return caches.match("/");
+      if (e.request.mode === "navigate") { const home = await caches.match("/"); if (home) return home; return new Response(OFFLINE_HTML, { headers: { "Content-Type": "text/html; charset=utf-8" } }); }
       throw err;
     }
   })());
@@ -2544,6 +2553,9 @@ function doCancel(){
 
 const server = http.createServer(async (req, res) => {
   try {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", IS_PROD ? CSP_PROD : CSP_BASE);
+    if (IS_PROD) { res.setHeader("X-Frame-Options", "DENY"); res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains"); }
     const url = new URL(req.url, "http://x");
     const pathname = url.pathname;
     if (pathname.startsWith("/api/")) {
@@ -2567,6 +2579,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
         res.end(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escHtml(title)}</title><style>body{font-family:system-ui,sans-serif;background:#f4f7f5;color:#14302a;margin:0;padding:18px}.card{max-width:880px;margin:0 auto;background:#fff;border-radius:16px;padding:20px;box-shadow:0 4px 24px rgba(0,0,0,.08)}iframe{width:100%;height:540px;border:0;border-radius:12px;background:#0b2b23}h1{font-size:20px;margin-top:0}.meta{color:#5b6b66}</style></head><body><div class="card">${bodyHtml}</div></body></html>`);
       };
+      if (rateLimited("call:" + ipOf(req), 30, 60 * 1000)) return page("طلبات كثيرة", "<h1>⏳ طلبات كثيرة</h1><p>انتظر قليلاً ثم حاول مجدداً.</p>", 429);
       const appt = store.getAppointmentByRef(ref);
       if (!callSecret()) return page("المكالمات غير مهيأة", "<h1>📹 مكالمات الفيديو غير مهيأة حالياً</h1><p>خدمة مكالمات الفيديو غير مضبوطة على الخادم بعد (سر المكالمات مفقود). تواصل مع العيادة لترتيب الاستشارة.</p>", 503);
       if (!appt || k !== callToken(ref) || appt.consultation_type !== "video") return page("رابط غير صالح", "<h1>🔒 رابط المكالمة غير صالح</h1><p>تأكد من الرابط الكامل المرسل إليك في رسالة التأكيد.</p>", 404);
@@ -2598,6 +2611,7 @@ const server = http.createServer(async (req, res) => {
         if (err) { res.writeHead(500); return res.end("500"); }
         const headers = { "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache, no-store, must-revalidate" };
         let body = data;
+        if (process.env.DISABLE_ONLINE_PAY === "true") body = Buffer.from(body.toString("utf8").replace("<!--TABIBI_CFG-->", '<script>window.TABIBI_CFG={payOnline:false};</script>'), "utf8");
         if ((req.headers["accept-encoding"] || "").includes("gzip") && data.length > 1024) { body = zlib.gzipSync(data); headers["Content-Encoding"] = "gzip"; }
         headers["Content-Length"] = body.length;
         res.writeHead(200, headers);
