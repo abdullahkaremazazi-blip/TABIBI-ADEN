@@ -56,7 +56,14 @@ function sessionUser(req) {
   const s = store.getSession(sha256(tok));
   if (!s) return null;
   const u = store.getUserById(s.user_id);
-  return u || null;
+  if (!u) return null;
+  // Phase J3: lab receptionists resolve per-request so staffing changes apply immediately.
+  if (u.phone) {
+    const ls = store.getLabStaffByPhone(u.phone);
+    if (ls && u.role === "patient") { u.role = "lab"; u.lab_id = ls.lab_id; u.lab_staff = 1; }
+    else if (!ls && u.role === "lab" && u.lab_staff) { u.role = "patient"; u.lab_id = null; u.lab_staff = 0; }
+  }
+  return u;
 }
 
 // Tiny in-memory rate limiter (per-process; fine for single-instance MVP).
@@ -267,6 +274,12 @@ function labCapacity(lab) {
   const c = parseInt((lab || {}).capacity_per_slot, 10);
   return Number.isInteger(c) ? Math.min(20, Math.max(1, c)) : 1;
 }
+function labFastingNote(order) {
+  let tests = order ? order.tests : [];
+  if (typeof tests === "string") { try { tests = JSON.parse(tests || "[]"); } catch { tests = []; } }
+  const fasting = (Array.isArray(tests) ? tests : []).filter((x) => x && x.fasting).map((x) => x.name);
+  return fasting.length ? ` ⚠️ صيام مطلوب قبل فحص: ${fasting.join("، ")} — امتنع عن الطعام والمشروبات عدا الماء قبل موعد السحب بـ 8 ساعات.` : "";
+}
 function labAvailability(lab, wantDays = 7) {
   const out = [];
   const holidays = new Set(lab.holidays || []);
@@ -414,7 +427,7 @@ function runReminders() {
     }
     for (const o of store.dueLabReminders()) {
       const lab = store.getLab(o.lab_id);
-      sendNotification(o.ref, "lab-reminder", { channel: "sms", recipient: o.phone, message: `تذكير: موعد سحب تحاليلك لدى ${lab ? lab.name : "المختبر"} غداً ${o.date} الساعة ${o.slot} (${o.home_collection ? "سحب منزلي" : "حضور للمختبر"}) — رقم الطلب ${o.ref}.${actionLink("lab", o.ref) ? " للإلغاء بنقرة: " + actionLink("lab", o.ref) : ""}` })
+      sendNotification(o.ref, "lab-reminder", { channel: "sms", recipient: o.phone, message: `تذكير: موعد سحب تحاليلك لدى ${lab ? lab.name : "المختبر"} غداً ${o.date} الساعة ${o.slot} (${o.home_collection ? "سحب منزلي" : "حضور للمختبر"})${labFastingNote(o)} — رقم الطلب ${o.ref}.${actionLink("lab", o.ref) ? " للإلغاء بنقرة: " + actionLink("lab", o.ref) : ""}` })
         .then(() => store.markLabReminderSent(o.ref));
     }
     for (const o of store.stalePharmacyReminders()) {
@@ -480,7 +493,7 @@ async function api(req, res, seg) {
       if (sha256(phone + ":" + code) !== otp.code_hash) { store.bumpOtpAttempts(phone); return fail(req, res, 401, "الرمز غير صحيح"); }
       store.deleteOtp(phone);
       // Resolve role: env admins > doctors > labs > pharmacies > patients (by registered phone).
-      let role = "patient", doctorId = null, labId = null, pharmacyId = null;
+      let role = "patient", doctorId = null, labId = null, pharmacyId = null, labStaff = 0;
       const doc = store.getDoctorByPhone(phone);
       const lab = store.getLabByPhone(phone);
       const pharm = store.getPharmacyByPhone(phone);
@@ -489,16 +502,17 @@ async function api(req, res, seg) {
       else if (lab) { role = "lab"; labId = lab.id; }
       else if (pharm) { role = "pharmacy"; pharmacyId = pharm.id; }
       if (role === "patient") { const staff = store.getStaffByPhone(phone); if (staff) { role = "secretary"; doctorId = staff.doctor_id; } }
+      if (role === "patient") { const lstaff = store.getLabStaffByPhone(phone); if (lstaff) { role = "lab"; labId = lstaff.lab_id; labStaff = 1; } }
       let u = store.getUserByPhone(phone);
       if (!u) u = store.createUser({ phone, name: cleanStr(body.name, 80), role, doctorId, labId, pharmacyId });
-      else if (u.role !== role || (u.doctor_id || null) !== doctorId || (u.lab_id || null) !== labId || (u.pharmacy_id || null) !== pharmacyId) {
-        store.db.prepare("UPDATE users SET role=?, doctor_id=?, lab_id=?, pharmacy_id=? WHERE id=?").run(role, doctorId, labId, pharmacyId, u.id);
+      if (u.role !== role || (u.doctor_id || null) !== doctorId || (u.lab_id || null) !== labId || (u.pharmacy_id || null) !== pharmacyId || (parseInt(u.lab_staff, 10) || 0) !== labStaff) {
+        store.db.prepare("UPDATE users SET role=?, doctor_id=?, lab_id=?, pharmacy_id=?, lab_staff=? WHERE id=?").run(role, doctorId, labId, pharmacyId, labStaff, u.id);
         u = store.getUserById(u.id);
       }
       const tok = newToken();
       store.createSession(sha256(tok), u.id, new Date(Date.now() + SESSION_DAYS * 86400000).toISOString());
       res.setHeader("Set-Cookie", `tabibi_session=${tok}; HttpOnly; Path=/; Max-Age=${SESSION_DAYS * 86400}; SameSite=Lax${IS_PROD ? "; Secure" : ""}`);
-      return sendJson(req, res, 200, { ok: true, user: { id: u.id, phone: u.phone, name: u.name, role: u.role, doctorId: u.doctor_id, labId: u.lab_id || null, pharmacyId: u.pharmacy_id || null } });
+      return sendJson(req, res, 200, { ok: true, user: { id: u.id, phone: u.phone, name: u.name, role: u.role, doctorId: u.doctor_id, labId: u.lab_id || null, pharmacyId: u.pharmacy_id || null, labStaff: !!u.lab_staff } });
     }
     if (seg[2] === "logout" && method === "POST") {
       const tok = cookies(req).tabibi_session;
@@ -509,7 +523,7 @@ async function api(req, res, seg) {
   }
   if (seg[1] === "me" && seg.length === 2 && method === "GET") {
     if (!user) return fail(req, res, 401, "غير مسجل الدخول");
-    return sendJson(req, res, 200, { ok: true, user: { id: user.id, phone: user.phone, name: user.name, role: user.role, doctorId: user.doctor_id, labId: user.lab_id || null, pharmacyId: user.pharmacy_id || null } });
+    return sendJson(req, res, 200, { ok: true, user: { id: user.id, phone: user.phone, name: user.name, role: user.role, doctorId: user.doctor_id, labId: user.lab_id || null, pharmacyId: user.pharmacy_id || null, labStaff: !!user.lab_staff } });
   }
   if (seg[1] === "me" && seg[2] === "appointments" && method === "GET") {
     if (!user) return fail(req, res, 401, "سجل الدخول برقم جوالك لعرض حجوزاتك");
@@ -1143,6 +1157,11 @@ async function api(req, res, seg) {
   }
 
   // ------------------------------------------------- Phase D: labs + pharmacies
+  if (seg[1] === "lab-tests" && method === "GET") {
+    const query = cleanStr(q.get("q") || "", 60).trim();
+    if (query.length < 2) return fail(req, res, 400, "اكتب حرفين على الأقل للبحث عن فحص");
+    return sendJson(req, res, 200, { ok: true, q: query, results: store.searchLabTests(query) });
+  }
   if (seg[1] === "labs" && seg.length === 2 && method === "GET") {
     let list = store.listLabs();
     if (q.get("area")) list = list.filter((l) => l.area === q.get("area"));
@@ -1217,11 +1236,14 @@ async function api(req, res, seg) {
     if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
     const labId = user.role === "admin" ? parseInt(q.get("labId") || "0", 10) || null : user.lab_id;
     if (!labId) return fail(req, res, 400, "labId مطلوب");
-    return sendJson(req, res, 200, { ok: true, summary: store.labSummary(labId) });
+    const sum = store.labSummary(labId);
+    if (user.lab_staff) sum.unpaidAmount = 0;
+    return sendJson(req, res, 200, { ok: true, summary: sum });
   }
 
   if (seg[1] === "lab" && seg[2] === "finance" && method === "GET") {
     if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
+    if (user.lab_staff) return fail(req, res, 403, "مالية المختبر لمالك المختبر فقط");
     const labId = user.role === "admin" ? parseInt(q.get("labId") || "0", 10) || null : user.lab_id;
     if (!labId) return fail(req, res, 400, "labId مطلوب");
     let from = cleanStr(q.get("from") || "", 12), to = cleanStr(q.get("to") || "", 12);
@@ -1239,6 +1261,42 @@ async function api(req, res, seg) {
     const pf = store.labPatientOrders(labId, phone);
     return sendJson(req, res, 200, { ok: true, patient: { phone, orders: pf.orders.map(enrichLabOrder), totals: pf.totals } });
   }
+  // Phase J3: lab receptionists — owner (or admin) manages the team; staff get ops access only.
+  const resolveLabIdStaff = (bodyLabId) => user.role === "admin" ? parseInt(bodyLabId || q.get("labId") || "0", 10) || null : user.lab_id;
+  if (seg[1] === "lab" && seg[2] === "staff" && method === "GET") {
+    if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
+    if (user.lab_staff) return fail(req, res, 403, "إدارة الموظفين لمالك المختبر فقط");
+    const labId = resolveLabIdStaff();
+    if (!labId) return fail(req, res, 400, "labId مطلوب");
+    return sendJson(req, res, 200, { ok: true, staff: store.listStaffByLab(labId) });
+  }
+  if (seg[1] === "lab" && seg[2] === "staff" && method === "POST") {
+    if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
+    if (user.lab_staff) return fail(req, res, 403, "إدارة الموظفين لمالك المختبر فقط");
+    const labId = resolveLabIdStaff(body.labId);
+    if (!labId) return fail(req, res, 400, "labId مطلوب");
+    const phone = normalizePhone(body.phone || "");
+    if (!phone) return fail(req, res, 400, "رقم جوال غير صحيح — 9 أرقام تبدأ بـ 7");
+    if (!isNonEmptyStr(body.name, 2, 80)) return fail(req, res, 400, "اسم الموظف مطلوب (حرفان على الأقل)");
+    if (ADMIN_PHONES.has(phone)) return fail(req, res, 409, "هذا الرقم مشرف منصة ولا يمكن إضافته كموظف استقبال");
+    if (store.getDoctorByPhone(phone) || store.getLabByPhone(phone) || store.getPharmacyByPhone(phone)) return fail(req, res, 409, "هذا الرقم مسجل لدى منشأة أخرى في المنصة — لا يمكن استعماله لموظف استقبال مختبر");
+    if (store.getStaffByPhone(phone) || store.getLabStaffByPhone(phone)) return fail(req, res, 409, "هذا الرقم مضاف مسبقاً كموظف في المنصة");
+    let row;
+    try { row = store.addLabStaff({ labId, phone, name: cleanStr(body.name, 80) }); }
+    catch (e) { if (e.code === "LAB_STAFF_PHONE_TAKEN") return fail(req, res, 409, "هذا الرقم مضاف مسبقاً كموظف استقبال"); throw e; }
+    audit(user, "lab.staff_add", "lab", labId, phone);
+    return sendJson(req, res, 201, { ok: true, staff: row });
+  }
+  if (seg[1] === "lab" && seg[2] === "staff" && seg[3] && method === "DELETE") {
+    if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
+    if (user.lab_staff) return fail(req, res, 403, "إدارة الموظفين لمالك المختبر فقط");
+    const labId = user.role === "admin" ? null : user.lab_id;
+    const removed = store.removeLabStaff(parseInt(seg[3], 10), labId);
+    if (!removed) return fail(req, res, 404, "الموظف غير موجود لدى مختبرك");
+    audit(user, "lab.staff_remove", "lab", seg[3], "");
+    return sendJson(req, res, 200, { ok: true });
+  }
+
   if (seg[1] === "lab" && seg[2] === "remind" && seg[3] && method === "POST") {
     if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
     const order = store.getLabOrderByRef(cleanStr(seg[3], 20).toUpperCase());
@@ -1246,13 +1304,14 @@ async function api(req, res, seg) {
     if (user.role === "lab" && user.lab_id !== order.lab_id) return fail(req, res, 403, "هذا الطلب ليس لمختبرك");
     if (!["pending", "confirmed"].includes(order.status)) return fail(req, res, 409, "لا يمكن تذكير طلب بحالة «" + order.status + "»");
     const lab = store.getLab(order.lab_id);
-    await sendNotification(order.ref, "lab-reminder", { channel: "sms", recipient: order.phone, message: `تذكير: موعد سحب تحاليلك لدى ${lab ? lab.name : "المختبر"} ${dayLabel(order.date)} الساعة ${order.slot} (${order.home_collection ? "سحب منزلي إلى: " + (order.address || "") : "حضور للمختبر"}) — رقم الطلب ${order.ref}.` });
+    await sendNotification(order.ref, "lab-reminder", { channel: "sms", recipient: order.phone, message: `تذكير: موعد سحب تحاليلك لدى ${lab ? lab.name : "المختبر"} ${dayLabel(order.date)} الساعة ${order.slot} (${order.home_collection ? "سحب منزلي إلى: " + (order.address || "") : "حضور للمختبر"})${labFastingNote(order)} — رقم الطلب ${order.ref}.` });
     store.markLabReminderSent(order.ref);
     audit(user, "laborder.remind", "lab_order", order.ref, order.phone);
     return sendJson(req, res, 200, { ok: true });
   }
   if (seg[1] === "lab" && seg[2] === "holidays" && method === "PATCH") {
     if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
+    if (user.lab_staff) return fail(req, res, 403, "إدارة إجازات المختبر لمالك المختبر فقط");
     const labId = user.role === "admin" ? parseInt(body.labId || q.get("labId") || "0", 10) : user.lab_id;
     const lab = labId ? store.getLab(labId) : null;
     if (!lab) return fail(req, res, 404, "المختبر غير موجود");
@@ -1271,6 +1330,7 @@ async function api(req, res, seg) {
   }
   if (seg[1] === "lab" && seg[2] === "profile" && method === "PATCH") {
     if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
+    if (user.lab_staff) return fail(req, res, 403, "تعديل بيانات المختبر وجدوله لمالك المختبر فقط");
     const labId = user.role === "admin" ? parseInt(body.labId || q.get("labId") || "0", 10) : user.lab_id;
     const lab = labId ? store.getLab(labId) : null;
     if (!lab) return fail(req, res, 404, "المختبر غير موجود");
@@ -2137,7 +2197,7 @@ const MANIFEST = {
   ],
 };
 const SW_JS = `
-const CACHE = "tabibi-v6";
+const CACHE = "tabibi-v7";
 const SHELL = ["/", "/icon.svg", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

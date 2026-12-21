@@ -1176,4 +1176,72 @@ step("admin login + stats + slot validation + create doctor OK");
   step("lab patient file + summary unpaid OK");
 }
 
+// 21) Phase J3: cross-lab test search, lab receptionist (staff ops without finance/settings), fasting reminder
+{
+  r = await call("GET", "/api/lab-tests?q=" + encodeURIComponent("سكر صائم"));
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.results.length >= 2, "fasting sugar offered by several labs");
+  const px = r.json.results.map((x) => x.price);
+  assert.ok(px.every((v, i) => i === 0 || v >= px[i - 1]), "results sorted by price asc");
+  assert.equal(r.json.results[0].fasting, true);
+  r = await call("GET", "/api/lab-tests?q=" + encodeURIComponent("فحص غير موجود أبداً"));
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.results.length, 0);
+  r = await call("GET", "/api/lab-tests?q=x");
+  assert.equal(r.status, 400);
+  step("cross-lab test search: price-sorted results, fasting flag, short query rejected");
+
+  const ownerJ3 = await login("770200055"); // §19 lab owner (cached session)
+  assert.equal(ownerJ3.role, "lab");
+  r = await call("POST", "/api/lab/staff", { phone: "771234567", name: "موظف استقبال J3" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const staffIdJ3 = r.json.staff.id;
+  r = await call("POST", "/api/lab/staff", { phone: "771234567", name: "موظف مكرر" });
+  assert.equal(r.status, 409, "duplicate staff phone must be rejected");
+  step("lab staff: owner adds receptionist, duplicates blocked");
+
+  await login("771234567"); // cached session; server resolves lab staff per-request
+  r = await call("GET", "/api/me");
+  assert.equal(r.json.user.labStaff, true, "staff resolves as lab receptionist");
+  r = await call("GET", "/api/lab/orders?scope=today");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("GET", `/api/lab/finance?labId=${ownerJ3.labId}`);
+  assert.equal(r.status, 403, "staff must not access finance");
+  r = await call("PATCH", "/api/lab/profile", { hours: "9ص – 9م" });
+  assert.equal(r.status, 403, "staff must not edit lab profile");
+  r = await call("POST", "/api/lab/staff", { phone: "779999999", name: "موظف ثانٍ" });
+  assert.equal(r.status, 403, "staff must not manage staff");
+  r = await call("GET", "/api/lab/summary");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.summary.unpaidAmount, 0, "staff summary money fields zeroed");
+  step("lab receptionist: ops access works, finance/settings/staff-management blocked");
+
+  const avL = (await call("GET", `/api/labs/${ownerJ3.labId}/availability?days=14`)).json.days;
+  let slotL = null;
+  for (const d of avL.slice(1)) { const s = d.slots.find((x) => x.available); if (s) { slotL = { date: d.date, slot: s.time }; break; } }
+  assert.ok(slotL);
+  cookie = "";
+  r = await call("POST", "/api/lab-orders", { labId: ownerJ3.labId, patientName: "مريض صيام J3", phone: "771234567", date: slotL.date, slot: slotL.slot, testIndexes: [0] });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const refL = r.json.order.ref;
+  await login("771234567"); // staff
+  r = await call("PATCH", `/api/lab-orders/${refL}/status`, { status: "confirmed" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("POST", `/api/lab/remind/${refL}`, {});
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  await login("770000000");
+  r = await call("GET", `/api/admin/notifications?ref=${refL}&kind=lab-reminder`);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.notifications.some((n) => (n.message || "").includes("صيام مطلوب")), "reminder SMS must include fasting instruction");
+  step("fasting instruction included in lab reminder SMS");
+
+  await login("770200055");
+  r = await call("DELETE", `/api/lab/staff/${staffIdJ3}`);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  await login("771234567");
+  r = await call("GET", "/api/lab/orders?scope=today");
+  assert.equal(r.status, 403, "removed receptionist loses lab access immediately");
+  step("lab receptionist removal demotes access immediately");
+}
+
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");
