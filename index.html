@@ -9,6 +9,9 @@
 <meta property="og:title" content="طبيبي عدن | TABIBI ADEN" />
 <meta property="og:description" content="دليل أطباء وعيادات عدن — ابحث واحجز موعدك في دقائق" />
 <meta property="og:type" content="website" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebSite","name":"طبيبي عدن TABIBI ADEN","inLanguage":"ar","description":"دليل أطباء وعيادات عدن مع حجز مواعيد إلكتروني","publisher":{"@type":"Organization","name":"طبيبي عدن"}}
+</script>
 <link rel="icon" href="/icon.svg" />
 <link rel="manifest" href="/manifest.json" />
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -198,6 +201,7 @@
     </div>
     <div class="filters">
       <select id="genderSelect" aria-label="الجنس"><option value="">كل الأطباء</option><option value="f">طبيبات</option><option value="m">أطباء</option></select>
+      <select id="insSelect" aria-label="التأمين"><option value="">أي تأمين</option><option value="any">🛡️ يقبل التأمين</option><option value="خاص">تأمين خاص</option><option value="حكومي">تأمين حكومي</option></select>
       <select id="ratingSelect" aria-label="التقييم الأدنى"><option value="0">أي تقييم</option><option value="4.5">تقييم 4.5+</option><option value="4.8">تقييم 4.8+</option></select>
       <select id="feeSelect" aria-label="السعر الأقصى"><option value="0">أي سعر</option><option value="13000">الكشفية حتى 13,000</option><option value="16000">حتى 16,000</option><option value="20000">حتى 20,000</option></select>
       <label class="chk"><input type="checkbox" id="availToday" /> متاح اليوم</label>
@@ -247,7 +251,7 @@
 const SPEC_ICONS = {"الكل":"🩺","أمراض باطنية":"🫀","طب أطفال":"👶","نساء وولادة":"🤰","طب أسنان":"🦷","أمراض جلدية":"✨","أمراض قلب":"❤️","طب عيون":"👁️","عظام ومفاصل":"🦴","أنف وأذن وحنجرة":"👂","مخ وأعصاب":"🧠"};
 const WD_NAMES = ["الأحد","الاثنين","الثلاثاء","الأربعاء","الخميس","الجمعة","السبت"];
 const STATUS_AR = {pending:"بانتظار التأكيد",confirmed:"مؤكد ✓",completed:"تمت الزيارة",cancelled:"ملغي"};
-const state = {spec:"الكل",q:"",area:"",sort:"rating",gender:"",minRating:0,maxFee:0,avail:false,favOnly:false};
+const state = {spec:"الكل",q:"",area:"",sort:"rating",gender:"",insurance:"",minRating:0,maxFee:0,avail:false,favOnly:false};
 let doctors = [], allSpecs = [], me = null, BK = null;
 
 const $ = s => document.querySelector(s);
@@ -287,6 +291,7 @@ function buildChips(){
 }
 window.setSpec = s => { state.spec=s; buildChips(); loadDoctors(); };
 
+const minFee = d => (d.services && d.services.length) ? Math.min(...d.services.map(s=>s.price)) : d.fee;
 function doctorCard(d){
   const fav = favs.has(d.id);
   const next = d.nextAvailable ? "⏰ أقرب موعد: " + esc(d.nextAvailable.label) + " " + esc(d.nextAvailable.slot) : "⏰ لا مواعيد قريبة";
@@ -297,10 +302,10 @@ function doctorCard(d){
       <div class="meta">📍 ${esc(d.area)} • ${esc(d.clinic)}</div></div>
     </div>
     <div><span class="stars">${stars(d.rating)}</span> <span class="rating">${d.rating}</span> <span class="meta">(${d.reviews_count} مراجعة) • خبرة ${d.exp} سنة</span></div>
-    <div class="tags">${(d.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join("")}<span class="tag amber">${next}</span>${d.featured?'<span class="tag amber">⭐ مميز</span>':""}</div>
+    <div class="tags">${(d.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join("")}${(d.insurance||[]).length?`<span class="tag">🛡️ تأمين ${esc(d.insurance.join("، "))}</span>`:""}<span class="tag amber">${next}</span>${d.featured?'<span class="tag amber">⭐ مميز</span>':""}</div>
     <div class="meta">🕘 الدوام: ${esc(d.hours)}<br>🗣️ ${esc((d.languages||[]).join("، "))}</div>
     <div class="card-foot">
-      <span class="fee">${fmt(d.fee)} <small>/ كشفية</small></span>
+      <span class="fee">${minFee(d)<d.fee?`تبدأ من ${fmt(minFee(d))}`:fmt(d.fee)} <small>/ كشفية</small></span>
       <button type="button" class="icon-btn ${fav?'on':''}" onclick="toggleFav(${d.id},this)" aria-label="المفضلة">♥</button>
       ${d.phone?`<a class="icon-btn" href="tel:+967${esc(d.phone)}" aria-label="اتصال" title="اتصال بالعيادة">📞</a>
       <a class="icon-btn wa" href="${waLink(d.whatsapp||d.phone, "مرحباً، أستفسر عن موعد لدى " + d.name)}" target="_blank" rel="noopener" aria-label="واتساب" title="واتساب العيادة">💬</a>`:""}
@@ -328,6 +333,7 @@ async function loadDoctors(){
   if (state.q) p.set("q", state.q);
   if (state.area) p.set("area", state.area);
   if (state.gender) p.set("gender", state.gender);
+  if (state.insurance) p.set("insurance", state.insurance);
   if (state.minRating) p.set("minRating", state.minRating);
   if (state.maxFee) p.set("maxFee", state.maxFee);
   if (state.avail) p.set("availableToday","1");
@@ -357,6 +363,7 @@ window.openProfile = async id => {
       const free = day.slots.filter(s=>s.available);
       return `<div class="kv" style="margin:6px 0"><div><b>${esc(day.label)} — ${esc(day.date)}</b>${free.length ? esc(free.map(s=>s.time).join("، ")) : "لا مواعيد متاحة"}</div></div>`;
     }).join("");
+    const svcHtml = (d.services||[]).length ? `<h3 style="margin:16px 0 6px">الخدمات والأسعار</h3>` + d.services.map(s=>`<div class="rev"><b>${esc(s.name)}</b> — ${fmt(s.price)} <span class="meta">(≈ ${s.duration} دقيقة)</span></div>`).join("") : "";
     const revHtml = reviews.length ? reviews.map(r =>
       `<div class="rev"><span class="stars">${stars(r.rating)}</span> <span class="who">${esc(r.patient_name)}</span> <span class="meta">${esc((r.created_at||"").slice(0,10))}</span><div>${esc(r.comment||"")}</div></div>`).join("")
       : '<p class="sub">لا توجد تقييمات موثّقة بعد — كن أول من يقيّم بعد زيارتك.</p>';
@@ -371,13 +378,16 @@ window.openProfile = async id => {
         <div><b>الدوام</b>${esc(d.hours)}<br><span class="meta">${(d.workdays||[]).map(w=>WD_NAMES[w]).join("، ")}</span></div>
         <div><b>الكشفية</b>${fmt(d.fee)} <span class="meta">(تُدفع عند الحضور)</span></div>
         <div><b>اللغات</b>${esc((d.languages||[]).join("، ")||"العربية")}</div>
+        <div><b>التأمين المقبول</b>${esc((d.insurance||[]).join("، ")||"—")} </div>
         <div><b>التخصصات الفرعية</b>${esc((d.tags||[]).join("، ")||"—")}</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
         ${d.phone?`<a class="btn btn-sm btn-sec" href="tel:+967${esc(d.phone)}">📞 اتصال: ${esc(d.phone)}</a>`:""}
         ${d.whatsapp?`<a class="btn btn-sm btn-wa" href="${waLink(d.whatsapp, "مرحباً، أستفسر عن موعد لدى " + d.name)}" target="_blank" rel="noopener">💬 واتساب العيادة</a>`:""}
         <button class="btn btn-sm" onclick="openBooking(${d.id})">احجز موعداً الآن</button>
+        <button type="button" class="btn btn-sm btn-sec" onclick="copyDoctorLink(${d.id})">🔗 نسخ رابط الطبيب</button>
       </div>
+      ${svcHtml}
       <h3 style="margin:16px 0 6px">المواعيد القريبة المتاحة</h3>${daysHtml}
       <h3 style="margin:18px 0 4px">تقييمات المرضى (موثّقة بحجز)</h3>${revHtml}
       <h3 style="margin:18px 0 4px">قيّم زيارتك</h3>
@@ -395,6 +405,11 @@ window.openProfile = async id => {
   } catch(e){ openModal(`<h2>تعذر التحميل</h2><p class="sub">${esc(e.message)}</p><button class="btn" onclick="closeModal()">إغلاق</button>`); }
 };
 
+window.copyDoctorLink = async id => {
+  const url = location.origin + "/doctor/" + id;
+  try { await navigator.clipboard.writeText(url); toast("تم نسخ رابط الطبيب 🔗"); }
+  catch(e){ toast("رابط الطبيب: " + url); }
+};
 window.submitReview = async doctorId => {
   const err = $("#revErr"); const show = m => { err.textContent=m; err.style.display="block"; };
   try {
@@ -413,16 +428,20 @@ window.openBooking = async id => {
   try {
     const data = await api("/api/doctors/" + id + "/availability?days=14");
     const doc = doctors.find(d=>d.id===id) || (await api("/api/doctors/"+id)).doctor;
-    BK = {doctor:doc, days:data.days, date:null, slot:null};
+    BK = {doctor:doc, days:data.days, date:null, slot:null, serviceIndex:0, holdToken:null};
     const dayOpts = data.days.map((d,i)=>`<option value="${i}">${esc(d.label)} — ${esc(d.date)}</option>`).join("");
     openModal(`
       <h2>حجز موعد</h2>
       <div class="sub">${esc(doc.name)} — ${esc(doc.spec)}<br>${esc(doc.clinic)} (${esc(doc.area)}) • الكشفية ${fmt(doc.fee)} تُدفع عند الحضور في العيادة</div>
+      <label class="f" for="serviceSel">اختر الخدمة</label>
+      <select id="serviceSel" onchange="pickService(this.value)">${(doc.services||[]).map((s,i)=>`<option value="${i}">${esc(s.name)} — ${fmt(s.price)} (${s.duration} دقيقة تقريباً)</option>`).join("")}</select>
       <label class="f" for="daySel">اختر اليوم (مواعيد حقيقية من الجدول)</label>
       <select id="daySel" onchange="pickDay(this.value)">${dayOpts}</select>
       <label class="f">اختر الوقت المتاح</label><div class="slots" id="slots"></div>
+      <div class="hint" id="holdHint" hidden></div>
+      <button type="button" class="btn btn-sm btn-sec" style="margin-top:10px" onclick="joinWaitlist(${doc.id})">🔔 الوقت ممتلئ؟ انضم لقائمة الانتظار لهذا اليوم/الوقت</button>
       <label class="f" for="pName">اسم المريض</label><input id="pName" autocomplete="name" value="${esc(me?me.name:"")}" placeholder="مثال: أحمد محمد علي">
-      <label class="f" for="pPhone">رقم الجوال (للتأكيد والتذكير)</label><input id="pPhone" inputmode="tel" autocomplete="tel" value="${esc(me?me.phone:"")}" placeholder="7xxxxxxxx أو +9677xxxxxxxx">
+      <label class="f" for="pPhone">رقم الجوال (للتأكيد والتذكير)</label><input id="pPhone" inputmode="tel" autocomplete="tel" value="${esc(me?me.phone:"")}" placeholder="7xxxxxxxx أو +9677xxxxxxxx" onchange="maybeHold()">
       <label class="f" for="pNote">ملاحظات (اختياري)</label><textarea id="pNote" rows="2" placeholder="سبب الزيارة أو الأعراض باختصار"></textarea>
       <label style="display:flex;gap:8px;align-items:flex-start;margin-top:16px;font-weight:700;line-height:1.8;cursor:pointer">
         <input type="checkbox" id="agreeTerms" style="width:auto;margin-top:6px">
@@ -430,18 +449,44 @@ window.openBooking = async id => {
       </label>
       <div class="err" id="formErr"></div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:18px;gap:10px;flex-wrap:wrap">
-        <span class="fee">الكشفية: ${fmt(doc.fee)}</span>
+        <span class="fee" id="feeSpan">الكشفية: ${fmt((doc.services&&doc.services[0])?doc.services[0].price:doc.fee)}</span>
         <button class="btn" onclick="confirmBooking(${doc.id})">تأكيد الحجز ✓</button>
       </div>`);
-    if (data.days.length) pickDay("0"); else { $("#slots").innerHTML='<span class="meta">لا مواعيد متاحة خلال 14 يوماً — جرّب لاحقاً أو تواصل واتساب مع العيادة</span>'; }
+    if (data.days.length) { pickDay("0"); pickService("0"); } else { $("#slots").innerHTML='<span class="meta">لا مواعيد متاحة خلال 14 يوماً — جرّب لاحقاً أو تواصل واتساب مع العيادة</span>'; }
   } catch(e){ openModal(`<h2>تعذر التحميل</h2><p class="sub">${esc(e.message)}</p>`); }
 };
 window.pickDay = v => {
   const day = BK.days[parseInt(v,10)]; if(!day) return;
-  BK.date = day.date; BK.slot = null;
+  BK.date = day.date; BK.slot = null; BK.holdToken = null;
+  const hh=$("#holdHint"); if(hh) hh.hidden = true;
   $("#slots").innerHTML = day.slots.map(s => `<button type="button" class="slot" ${s.available?"":"disabled"} onclick="pickSlot('${esc(s.time)}',this)">${esc(s.time)}</button>`).join("");
 };
-window.pickSlot = (t, el) => { BK.slot=t; document.querySelectorAll(".slot").forEach(x=>x.classList.remove("sel")); el.classList.add("sel"); };
+window.pickSlot = (t, el) => { BK.slot=t; document.querySelectorAll(".slot").forEach(x=>x.classList.remove("sel")); el.classList.add("sel"); maybeHold(); };
+window.pickService = v => {
+  BK.serviceIndex = parseInt(v,10) || 0;
+  const svc = (BK.doctor.services||[])[BK.serviceIndex];
+  const f = $("#feeSpan");
+  if (svc && f) f.textContent = "الكشفية: " + fmt(svc.price) + " • " + svc.duration + " دقيقة تقريباً";
+};
+window.maybeHold = async () => {
+  if (!BK || !BK.slot || BK.holdToken || !$("#pPhone")) return;
+  const phone = $("#pPhone").value.trim();
+  if (!validPhone(phone)) return;
+  try {
+    const r = await post("/api/bookings/hold", {doctorId:BK.doctor.id, date:BK.date, slot:BK.slot, phone});
+    BK.holdToken = r.holdToken;
+    const h = $("#holdHint");
+    if (h) { h.hidden=false; h.innerHTML="⏳ حجزنا لك هذا الوقت <b>15 دقيقة</b> بينما تكمل بياناتك."; }
+  } catch(e){ if (e.status===409) toast(e.message); }
+};
+window.joinWaitlist = async doctorId => {
+  const name = $("#pName").value.trim(), phone = $("#pPhone").value.trim();
+  if (!BK || !BK.date) return toast("اختر اليوم أولاً");
+  if (name.length<2) return toast("أدخل اسم المريض أولاً");
+  if (!validPhone(phone)) return toast("أدخل رقم جوال صحيح لنعلمك عند فتح الوقت");
+  try { await post("/api/waitlist", {doctorId, patientName:name, phone, date:BK.date, slot:BK.slot||""}); toast("🔔 أُضفت لقائمة الانتظار — سنعلمك فور فتح وقت"); }
+  catch(e){ toast(e.message); }
+};
 
 window.confirmBooking = async doctorId => {
   const err=$("#formErr"); const show=m=>{err.textContent=m;err.style.display="block";};
@@ -451,14 +496,15 @@ window.confirmBooking = async doctorId => {
   if (name.length<2) return show("فضلاً أدخل اسم المريض");
   if (!validPhone(phone)) return show("رقم جوال يمني غير صحيح — 9 أرقام تبدأ بـ 7 أو بصيغة +967");
   const agree = $("#agreeTerms"); if (agree && !agree.checked) return show("فضلاً وافق على شروط الاستخدام وسياسة الخصوصية لإتمام الحجز");
+  if (BK.slot && !BK.holdToken) await maybeHold();
   try {
-    const res = await post("/api/bookings", {doctorId, patientName:name, phone, date:BK.date, slot:BK.slot, notes:$("#pNote").value});
+    const res = await post("/api/bookings", {doctorId, patientName:name, phone, date:BK.date, slot:BK.slot, notes:$("#pNote").value, serviceIndex:BK.serviceIndex||0, holdToken:BK.holdToken||undefined});
     const a = res.appointment;
     try{ const refs=JSON.parse(localStorage.getItem("tabibi-refs")||"[]"); refs.unshift(a.ref); localStorage.setItem("tabibi-refs", JSON.stringify(refs.slice(0,20))); localStorage.setItem("tabibi-phone", a.phone);}catch(e){}
     const waMsg = `مرحباً، قمت بحجز موعد عبر طبيبي عدن.\nالرقم المرجعي: ${a.ref}\nالمريض: ${a.patient_name}\nالموعد: ${a.date} الساعة ${a.slot}\nفضلاً تأكيد الحجز.`;
     openModal(`<div class="success-box">
       <div class="ok">✓</div><h2>تم استلام حجزك بنجاح</h2>
-      <p class="sub">${esc(a.patient_name)}، موعدك لدى ${esc(a.doctorName)}<br>${esc(a.date)} • الساعة ${esc(a.slot)}<br>${esc(a.clinic)} — ${esc(a.area)}</p>
+      <p class="sub">${esc(a.patient_name)}، موعدك لدى ${esc(a.doctorName)}<br>${a.service_name?esc(a.service_name)+"<br>":""}${esc(a.date)} • الساعة ${esc(a.slot)}<br>${esc(a.clinic)} — ${esc(a.area)}</p>
       <div class="ref">رقم الحجز: ${esc(a.ref)}</div>
       <p class="sub">حُفظت بيانات الحجز في النظام وتصل العيادة إشعاراً بها.<br>رسوم الكشفية ${fmt(a.price)} تُدفع عند الحضور. فضلاً احضر قبل الموعد بـ15 دقيقة.</p>
       ${a.doctorWhatsapp?`<a class="btn btn-wa" href="${waLink(a.doctorWhatsapp, waMsg)}" target="_blank" rel="noopener">💬 تأكيد أسرع عبر واتساب العيادة</a>`:""}
@@ -476,9 +522,9 @@ window.confirmBooking = async doctorId => {
 function apptCard(a, canCancel){
   const wa = a.doctorWhatsapp ? `<a class="btn btn-sm btn-wa" href="${waLink(a.doctorWhatsapp, "مرحباً، بخصوص حجزي " + a.ref + " لدى " + a.doctorName)}" target="_blank" rel="noopener">واتساب</a>` : "";
   return `<div class="appt">
-    <div class="row"><b>${esc(a.doctorName)}</b> <span class="spec">${esc(a.doctorSpec)}</span> <span class="status st-${esc(a.status)}">${STATUS_AR[a.status]||esc(a.status)}</span></div>
-    <div class="meta">📍 ${esc(a.clinic)} — ${esc(a.area)}<br>📅 ${esc(a.date)} الساعة ${esc(a.slot)} • الكشفية ${fmt(a.price)}<br>رقم الحجز: <b>${esc(a.ref)}</b>${a.notes?`<br>ملاحظاتك: ${esc(a.notes)}`:""}</div>
-    <div class="acts">${wa}${canCancel?`<button class="btn btn-sm btn-danger" onclick="cancelAppt('${esc(a.ref)}')">إلغاء الحجز</button>`:""}<button class="btn btn-sm btn-sec" onclick="openProfile(${a.doctor_id})">ملف الطبيب</button></div>
+    <div class="row"><b>${esc(a.doctorName)}</b> <span class="spec">${esc(a.doctorSpec)}</span> <span class="status st-${esc(a.status)}">${STATUS_AR[a.status]||esc(a.status)}</span> ${a.payment_status==="paid_at_clinic"?'<span class="status st-confirmed">مدفوع في العيادة ✓</span>':'<span class="status st-pending">الدفع عند الحضور</span>'}</div>
+    <div class="meta">📍 ${esc(a.clinic)} — ${esc(a.area)}<br>📅 ${esc(a.date)} الساعة ${esc(a.slot)} • ${a.service_name?esc(a.service_name)+" — ":""}الكشفية ${fmt(a.price)}<br>رقم الحجز: <b>${esc(a.ref)}</b>${a.notes?`<br>ملاحظاتك: ${esc(a.notes)}`:""}</div>
+    <div class="acts">${wa}${canCancel?`<button class="btn btn-sm btn-sec" onclick="openReschedule('${esc(a.ref)}',${a.doctor_id})">تعديل الموعد</button><button class="btn btn-sm btn-danger" onclick="cancelAppt('${esc(a.ref)}')">إلغاء الحجز</button>`:""}<button class="btn btn-sm btn-sec" onclick="openProfile(${a.doctor_id})">ملف الطبيب</button></div>
   </div>`;
 }
 window.cancelAppt = async ref => {
@@ -487,13 +533,52 @@ window.cancelAppt = async ref => {
   try { await patch("/api/appointments/"+ref+"/status", {status:"cancelled", phone}); toast("تم إلغاء الحجز"); openMine(); loadDoctors(); }
   catch(e){ toast(e.message); }
 };
+let RS = null;
+window.openReschedule = async (ref, doctorId) => {
+  openModal('<p class="sub"><span class="spin"></span> جارٍ تحميل المواعيد المتاحة…</p>');
+  try {
+    const data = await api("/api/doctors/" + doctorId + "/availability?days=14");
+    RS = {ref, doctorId, days:data.days, date:null, slot:null};
+    const dayOpts = data.days.map((d,i)=>`<option value="${i}">${esc(d.label)} — ${esc(d.date)}</option>`).join("");
+    openModal(`<h2>تعديل الموعد</h2>
+      <div class="sub">الحجز ${esc(ref)} — اختر اليوم والوقت الجديدين. يحتفظ الحجز بنفس الرقم المرجعي ويصل التعديل للعيادة.</div>
+      <label class="f" for="rDaySel">اليوم الجديد</label><select id="rDaySel" onchange="rPickDay(this.value)">${dayOpts}</select>
+      <label class="f">الوقت الجديد</label><div class="slots" id="rSlots"></div>
+      <div class="err" id="rErr"></div>
+      <button class="btn" style="margin-top:16px" onclick="confirmReschedule()">تأكيد التعديل</button>`);
+    if (data.days.length) rPickDay("0"); else $("#rSlots").innerHTML='<span class="meta">لا مواعيد متاحة خلال 14 يوماً</span>';
+  } catch(e){ openModal(`<h2>تعديل الموعد</h2><p class="sub">${esc(e.message)}</p>`); }
+};
+window.rPickDay = v => {
+  const day = RS.days[parseInt(v,10)]; if (!day) return;
+  RS.date = day.date; RS.slot = null;
+  $("#rSlots").innerHTML = day.slots.map(s=>`<button type="button" class="slot" ${s.available?"":"disabled"} onclick="rPickSlot('${esc(s.time)}',this)">${esc(s.time)}</button>`).join("");
+};
+window.rPickSlot = (time, el) => { RS.slot=time; document.querySelectorAll("#rSlots .slot").forEach(x=>x.classList.remove("sel")); el.classList.add("sel"); };
+window.confirmReschedule = async () => {
+  const err=$("#rErr"); const show=m=>{err.textContent=m;err.style.display="block";};
+  if (!RS || !RS.slot) return show("اختر الوقت الجديد أولاً");
+  const phone = me ? me.phone : (localStorage.getItem("tabibi-phone")||"");
+  try {
+    await patch("/api/appointments/" + RS.ref + "/reschedule", {date:RS.date, slot:RS.slot, phone});
+    toast("✓ تم تعديل موعدك — الرقم المرجعي نفسه " + RS.ref);
+    closeModal(); openMine(); loadDoctors();
+  } catch(e){ show(e.message); if (e.status===409) openReschedule(RS.ref, RS.doctorId); }
+};
+window.removeWaitlist = async id => {
+  try { await post("/api/waitlist/remove", {id, phone: me ? me.phone : (localStorage.getItem("tabibi-phone")||"")}); toast("تم حذف إدخال الانتظار"); openMine(); }
+  catch(e){ toast(e.message); }
+};
 window.openMine = async () => {
   if (me) {
     openModal('<p class="sub"><span class="spin"></span> جارٍ تحميل حجوزاتك…</p>');
     try {
       const data = await api("/api/me/appointments");
+      let wl = [];
+      try { wl = (await api("/api/waitlist?phone=" + encodeURIComponent(me.phone))).entries || []; } catch(e) {}
+      const wlHtml = wl.length ? `<h3 style="margin:14px 0 8px">🔔 قائمة انتظاري</h3>` + wl.map(w=>`<div class="appt"><div class="row"><b>${esc(w.date)}</b> <span>${w.slot?esc(w.slot):"أي وقت"}</span> <span class="status ${w.status==="waiting"?"st-pending":"st-confirmed"}">${w.status==="waiting"?"بانتظار فتح وقت":"تم إشعارك بوقت متاح ✓"}</span></div>${w.status==="waiting"?`<div class="acts"><button class="btn btn-sm btn-danger" onclick="removeWaitlist(${w.id})">حذف من الانتظار</button></div>`:""}</div>`).join("") : "";
       const list = data.appointments.length ? data.appointments.map(a=>apptCard(a, a.status==="pending"||a.status==="confirmed")).join("") : '<p class="sub">لا توجد حجوزات بعد على رقمك ' + esc(me.phone) + '.</p><button class="btn" onclick="closeModal();document.querySelector(\'#doctors\').scrollIntoView()">احجز موعدك الأول</button>';
-      openModal(`<h2>📅 حجوزاتي</h2><div class="sub">مسجل برقم ${esc(me.phone)} — الحالات تتحدث من العيادة مباشرة</div>${list}`, true);
+      openModal(`<h2>📅 حجوزاتي</h2><div class="sub">مسجل برقم ${esc(me.phone)} — الحالات تتحدث من العيادة مباشرة</div>${wlHtml}<h3 style="margin:16px 0 10px">مواعيدي</h3>${list}`, true);
     } catch(e){ openModal(`<h2>📅 حجوزاتي</h2><p class="sub">${esc(e.message)}</p>`); }
     return;
   }
@@ -599,17 +684,25 @@ $("#closeLegal").onclick = closeLegal;
 $("#legalOverlay").addEventListener("click", e => { if (e.target.id==="legalOverlay") closeLegal(); });
 
 // ---------------------------------------------------------------- dashboard
+function svcRow(s){
+  return `<div class="svc-row" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+    <input class="svc-name" style="flex:2;min-width:140px" placeholder="اسم الخدمة" value="${esc(s.name||"")}">
+    <input class="svc-price" style="flex:1;min-width:100px" type="number" min="0" placeholder="السعر ر.ي" value="${s.price||0}">
+    <input class="svc-dur" style="flex:1;min-width:90px" type="number" min="5" max="240" placeholder="دقيقة" value="${s.duration||30}">
+  </div>`;
+}
+window.addSvcRow = () => { const el=$("#svcList"); if(el) el.insertAdjacentHTML("beforeend", svcRow({})); };
 function apptRow(a, actions){
   return `<div class="appt"><div class="row"><b>${esc(a.ref)}</b> <span>${esc(a.patient_name)} (${esc(a.phone)})</span> <span class="status st-${esc(a.status)}">${STATUS_AR[a.status]||esc(a.status)}</span></div>
   <div class="meta">${esc(a.doctorName)} • ${esc(a.date)} ${esc(a.slot)}${a.notes?` • «${esc(a.notes)}»`:""}</div>
   ${actions?`<div class="acts">
     ${a.status==="pending"?`<button class="btn btn-sm" onclick="dashStatus('${esc(a.ref)}','confirmed')">تأكيد</button>`:""}
-    ${a.status==="confirmed"?`<button class="btn btn-sm" onclick="dashStatus('${esc(a.ref)}','completed')">إتمام الزيارة</button>`:""}
+    ${a.status==="confirmed"?`<button class="btn btn-sm" onclick="dashStatus('${esc(a.ref)}','completed',{paymentStatus:'paid_at_clinic',paymentMethod:'cash'})">إتمام الزيارة (تم الدفع)</button>`:""}
     ${(a.status==="pending"||a.status==="confirmed")?`<button class="btn btn-sm btn-danger" onclick="dashStatus('${esc(a.ref)}','cancelled')">إلغاء</button>`:""}
   </div>`:""}</div>`;
 }
-window.dashStatus = async (ref, status) => {
-  try { await patch("/api/appointments/"+ref+"/status", {status}); toast("تم تحديث الحجز"); openDashboard(); }
+window.dashStatus = async (ref, status, extra) => {
+  try { await patch("/api/appointments/"+ref+"/status", {status, ...(extra||{})}); toast("تم تحديث الحجز"); openDashboard(); }
   catch(e){ toast(e.message); }
 };
 window.addHoliday = async () => { const v=$("#holDate").value; if(!v) return toast("اختر تاريخ الإجازة أولاً"); try{ await patch("/api/doctor/holidays",{date:v,action:"add"}); toast("أُضيفت الإجازة — اختفت من التوفر فوراً"); openDashboard(); }catch(e){ toast(e.message); } };
@@ -618,7 +711,11 @@ window.addBlocked = async () => { const d=$("#blkDate").value, s=$("#blkSlot").v
 window.removeBlocked = async (date, slot) => { try{ await patch("/api/doctor/blocked",{date,slot,action:"remove"}); toast("أُلغي حظر " + date + " " + slot); openDashboard(); }catch(e){ toast(e.message); } };
 window.saveProfile = async ev => {
   ev.preventDefault(); const f=new FormData(ev.target);
-  try { await patch("/api/doctor/profile",{phone:f.get("phone"),whatsapp:f.get("whatsapp"),hours:f.get("hours"),address:f.get("address"),bio:f.get("bio"),qualifications:f.get("qualifications"),languages:String(f.get("languages")).split(/[,،]/).map(x=>x.trim()).filter(Boolean)}); toast("تم حفظ بيانات العيادة ✓"); openDashboard(); loadDoctors(); }
+  const services = [...document.querySelectorAll("#svcList .svc-row")].map(r=>({name:r.querySelector(".svc-name").value.trim(), price:r.querySelector(".svc-price").value, duration:r.querySelector(".svc-dur").value})).filter(s=>s.name);
+  const insurance = [];
+  if (document.querySelector('input[name="insPrivate"]')?.checked) insurance.push("خاص");
+  if (document.querySelector('input[name="insGov"]')?.checked) insurance.push("حكومي");
+  try { await patch("/api/doctor/profile",{phone:f.get("phone"),whatsapp:f.get("whatsapp"),hours:f.get("hours"),address:f.get("address"),bio:f.get("bio"),qualifications:f.get("qualifications"),languages:String(f.get("languages")).split(/[,،]/).map(x=>x.trim()).filter(Boolean),services,insurance}); toast("تم حفظ بيانات العيادة ✓"); openDashboard(); loadDoctors(); }
   catch(e){ toast(e.message); }
 };
 window.openDashboard = async () => {
@@ -649,6 +746,12 @@ window.openDashboard = async () => {
         <div class="full"><label class="f">العنوان التفصيلي (مع علامة مميزة قريبة)</label><input name="address" value="${esc(doc.address||"")}"></div>
         <div class="full"><label class="f">نبذة عن العيادة/التخصص</label><textarea name="bio" rows="2">${esc(doc.bio||"")}</textarea></div>
         <div class="full"><label class="f">المؤهلات والخبرات</label><input name="qualifications" value="${esc(doc.qualifications||"")}"></div>
+        <div class="full"><label class="f">خدماتي وأسعارها ومددها</label><div id="svcList">${(doc.services||[]).map(s=>svcRow(s)).join("")}</div>
+        <button type="button" class="btn btn-sm btn-sec" onclick="addSvcRow()">+ إضافة خدمة</button></div>
+        <div class="full" style="display:flex;gap:18px;flex-wrap:wrap">
+          <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="insPrivate" ${(doc.insurance||[]).includes("خاص")?"checked":""}> 🛡️ أقبل التأمين الخاص</label>
+          <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="insGov" ${(doc.insurance||[]).includes("حكومي")?"checked":""}> أقبل التأمين الحكومي</label>
+        </div>
       </div><button class="btn btn-sm" type="submit" style="margin-top:12px">حفظ البيانات</button></form>`, true);
     } else {
       const [statsRes, apptsRes] = await Promise.all([api("/api/admin/stats"), api("/api/admin/appointments")]);
@@ -719,6 +822,7 @@ let qTimer;
 $("#q").addEventListener("input", e => { clearTimeout(qTimer); qTimer=setTimeout(()=>{state.q=e.target.value.trim(); loadDoctors();},320); });
 $("#areaSelect").onchange = e => { state.area=e.target.value; loadDoctors(); };
 $("#genderSelect").onchange = e => { state.gender=e.target.value; loadDoctors(); };
+$("#insSelect").onchange = e => { state.insurance=e.target.value; loadDoctors(); };
 $("#ratingSelect").onchange = e => { state.minRating=parseFloat(e.target.value||"0"); loadDoctors(); };
 $("#feeSelect").onchange = e => { state.maxFee=parseInt(e.target.value||"0",10); loadDoctors(); };
 $("#availToday").onchange = e => { state.avail=e.target.checked; loadDoctors(); };
@@ -730,8 +834,8 @@ $("#favToggle").onclick = () => {
   render(doctors); document.querySelector("#doctors").scrollIntoView({behavior:"smooth"});
 };
 function resetAll(){
-  Object.assign(state,{spec:"الكل",q:"",area:"",gender:"",minRating:0,maxFee:0,avail:false,favOnly:false});
-  $("#q").value=""; $("#areaSelect").value=""; $("#genderSelect").value=""; $("#ratingSelect").value="0"; $("#feeSelect").value="0"; $("#availToday").checked=false; $("#favToggle").style.background="";
+  Object.assign(state,{spec:"الكل",q:"",area:"",gender:"",insurance:"",minRating:0,maxFee:0,avail:false,favOnly:false});
+  $("#q").value=""; $("#areaSelect").value=""; $("#genderSelect").value=""; $("#insSelect").value=""; $("#ratingSelect").value="0"; $("#feeSelect").value="0"; $("#availToday").checked=false; $("#favToggle").style.background="";
   buildChips(); loadDoctors();
 }
 $("#resetBtn").onclick = resetAll;
@@ -749,6 +853,9 @@ $("#retryBtn").onclick = () => { if (state.favOnly){resetAll();} else loadDoctor
   } catch(e) { $("#statDoctors").textContent="—"; $("#statSpecs").textContent="—"; }
   buildChips();
   await loadDoctors();
+  const dm = location.pathname.match(/\/doctor\/(\d+)/);
+  if (dm) openProfile(parseInt(dm[1], 10));
+  if ("serviceWorker" in navigator) { try { navigator.serviceWorker.register("/sw.js").catch(()=>{}); } catch(e) {} }
 })();
 </script>
 </body>

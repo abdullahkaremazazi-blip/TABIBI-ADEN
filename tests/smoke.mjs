@@ -152,6 +152,61 @@ r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "م�
 assert.equal(r.status, 201, "slot was not freed after cancel: " + JSON.stringify(r.json));
 step("cancel freed the slot, rebooked: " + r.json.appointment.ref);
 
+// 10b) Phase B: services, 15-min hold, reschedule, waitlist, insurance, payment
+{
+  const slotX = await pickFreeSlot(doctor.id);
+  r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض اختبار", phone: "771234567", date: slotX.date, slot: slotX.slot, serviceIndex: 99 });
+  assert.equal(r.status, 400, "invalid serviceIndex must be rejected");
+  const docNow = (await call("GET", `/api/doctors/${doctor.id}`)).json.doctor;
+  assert.ok(docNow.services && docNow.services.length >= 2, "doctor must expose priced services");
+  cookie = "";
+  r = await call("POST", "/api/bookings/hold", { doctorId: doctor.id, date: slotX.date, slot: slotX.slot, phone: "771234567" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const holdToken = r.json.holdToken;
+  r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "آخر", phone: "779999999", date: slotX.date, slot: slotX.slot });
+  assert.equal(r.status, 409); assert.equal(r.json.code, "SLOT_HELD");
+  r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض اختبار", phone: "771234567", date: slotX.date, slot: slotX.slot, serviceIndex: 1, holdToken });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.equal(r.json.appointment.price, docNow.services[1].price);
+  assert.equal(r.json.appointment.service_name, docNow.services[1].name);
+  const refHold = r.json.appointment.ref;
+  step("hold blocks others (SLOT_HELD); holder books chosen service at its price");
+
+  const slotY = await pickFreeSlot(doctor.id);
+  cookie = "";
+  r = await call("PATCH", `/api/appointments/${refHold}/reschedule`, { date: slotY.date, slot: slotY.slot, phone: "771234567" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.appointment.date, slotY.date); assert.equal(r.json.appointment.slot, slotY.slot);
+  assert.equal(r.json.appointment.ref, refHold);
+  step("reschedule keeps ref, moves slot: " + refHold);
+
+  const slotW = await pickFreeSlot(doctor.id);
+  r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض اختبار", phone: "771234567", date: slotW.date, slot: slotW.slot });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const refW = r.json.appointment.ref;
+  r = await call("POST", "/api/waitlist", { doctorId: doctor.id, patientName: "منتظر فرصة", phone: "778888888", date: slotW.date, slot: slotW.slot });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  r = await call("PATCH", `/api/appointments/${refW}/status`, { status: "cancelled", phone: "771234567" });
+  assert.equal(r.status, 200);
+  r = await call("GET", "/api/waitlist?phone=778888888");
+  assert.equal(r.status, 200);
+  assert.ok(r.json.entries.some((w) => w.date === slotW.date && w.status === "notified"), "waitlist entry must be notified after cancellation frees the slot");
+  step("waitlist: cancellation notified the waiting patient");
+
+  r = await call("GET", "/api/doctors?insurance=" + encodeURIComponent("خاص"));
+  assert.equal(r.status, 200);
+  assert.ok(r.json.count >= 1 && r.json.doctors.every((d) => (d.insurance || []).includes("خاص")));
+  step("insurance filter works (count=" + r.json.count + ")");
+
+  await login(doctor.phone);
+  r = await call("PATCH", `/api/appointments/${refHold}/status`, { status: "confirmed" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", `/api/appointments/${refHold}/status`, { status: "completed", paymentStatus: "paid_at_clinic", paymentMethod: "cash" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.appointment.payment_status, "paid_at_clinic");
+  step("payment marked paid_at_clinic on completion");
+}
+
 // 11) Admin login + stats + invalid-slot rejection + create doctor
 const adminPhone = process.env.ADMIN_PHONE_TEST || "770000000";
 const admin = await login(adminPhone);
