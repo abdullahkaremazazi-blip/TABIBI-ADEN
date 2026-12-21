@@ -537,7 +537,7 @@ step("admin login + stats + slot validation + create doctor OK");
 
 // 14) Phase F: signed action links, family members, lab sample tracking, audit log, SEO pages
 {
-  // Signed one-tap cancel link taken from the actual SMS notification record
+  // Signed one-tap cancel link taken from the actual WhatsApp notification record
   const slotF = await pickFreeSlot(doctor.id);
   cookie = "";
   r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض رابط", phone: "771234567", date: slotF.date, slot: slotF.slot });
@@ -666,7 +666,7 @@ step("admin login + stats + slot validation + create doctor OK");
   assert.equal(typeof r.json.queues.notifications.failed, "number");
   r = await call("GET", "/api/admin/health");
   assert.equal(r.status, 200);
-  assert.ok("smsProvider" in r.json.health.config && "notifications" in r.json.health);
+  assert.ok("notifyProvider" in r.json.health.config && "notifications" in r.json.health);
   step("ops queues + system health endpoints OK");
 
   r = await call("GET", "/api/admin/notifications?limit=20");
@@ -1232,8 +1232,8 @@ step("admin login + stats + slot validation + create doctor OK");
   await login("770000000");
   r = await call("GET", `/api/admin/notifications?ref=${refL}&kind=lab-reminder`);
   assert.equal(r.status, 200, JSON.stringify(r.json));
-  assert.ok(r.json.notifications.some((n) => (n.message || "").includes("صيام مطلوب")), "reminder SMS must include fasting instruction");
-  step("fasting instruction included in lab reminder SMS");
+  assert.ok(r.json.notifications.some((n) => (n.message || "").includes("صيام مطلوب")), "reminder WhatsApp must include fasting instruction");
+  step("fasting instruction included in lab reminder WhatsApp");
 
   await login("770200055");
   r = await call("DELETE", `/api/lab/staff/${staffIdJ3}`);
@@ -1296,7 +1296,7 @@ step("admin login + stats + slot validation + create doctor OK");
   r = await call("POST", `/api/pharmacy/remind/${refP2}`, {});
   assert.equal(r.status, 200, JSON.stringify(r.json));
   r = await call("GET", `/api/admin/notifications?ref=${refP2}&kind=pharmacy-reminder`);
-  assert.ok((r.json.notifications || []).some((n) => (n.message || "").includes(refP2)), "manual pharmacy reminder SMS queued");
+  assert.ok((r.json.notifications || []).some((n) => (n.message || "").includes(refP2)), "manual pharmacy reminder WhatsApp queued");
   r = await call("GET", `/api/pharmacy/patient?phone=771234567&pharmacyId=${pharmK.id}`);
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json.patient.totals.orders, 2);
@@ -1482,6 +1482,39 @@ step("admin login + stats + slot validation + create doctor OK");
   assert.ok(mine.some((n) => String(n.message).includes(nRef)), "notification message must mention the ref");
   assert.ok(mine.every((n) => n.created_at && n.message), "notifications carry message + timestamp");
   step("L3 notifications: created+confirmed rows visible to the patient, login required");
+
+  // ---- §27 WhatsApp-only notifications (SMS removed app-wide) ----
+  const homeRes4 = await fetch(BASE + "/");
+  const homeText4 = await homeRes4.text();
+  assert.equal(homeRes4.status, 200);
+  assert.ok(!homeText4.includes("SMS"), "homepage must not mention SMS anywhere");
+  assert.ok(homeText4.includes("عبر واتساب إلى جوالك"), "OTP copy must say WhatsApp");
+  step("WhatsApp-only: no SMS mention in patient UI, OTP copy via WhatsApp");
+
+  cookie = "";
+  const wSlot = await pickFreeSlot(doctor.id);
+  r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض واتساب", phone: "771234567", date: wSlot.date, slot: wSlot.slot });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const wRef = r.json.appointment.ref;
+  await login("771234567");
+  r = await call("GET", "/api/me/notifications?limit=50");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const wMine = r.json.notifications || [];
+  assert.ok(wMine.length >= 2, "patient must have notifications (incl. OTP + booking)");
+  assert.ok(wMine.every((n) => n.channel === "whatsapp"), "every patient notification must be whatsapp, got: " + [...new Set(wMine.map((n) => n.channel))].join(","));
+  assert.ok(wMine.some((n) => n.ref === wRef), "booking notification present");
+  step("WhatsApp-only: patient notifications are all whatsapp");
+
+  await login("770000000");
+  const admNotifs = (await call("GET", "/api/admin/notifications?limit=200")).json.notifications || [];
+  assert.ok(admNotifs.length >= 10, "admin notification log must be populated");
+  assert.ok(admNotifs.every((n) => n.channel === "whatsapp"), "no sms channel anywhere in the notification log");
+  assert.ok(admNotifs.some((n) => String(n.message || "").includes("رمزك في طبيبي عدن") && n.channel === "whatsapp"), "OTP notifications are WhatsApp");
+  step("WhatsApp-only: entire notification log is whatsapp (incl. OTP), zero sms rows");
+  r = await call("GET", "/api/admin/health");
+  assert.equal(r.status, 200);
+  assert.ok("notifyProvider" in r.json.health.config && !("smsProvider" in r.json.health.config), "health config must expose notifyProvider only");
+  step("WhatsApp-only: admin health exposes notifyProvider only");
 }
 
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

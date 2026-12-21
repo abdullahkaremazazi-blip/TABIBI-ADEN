@@ -174,7 +174,7 @@ function saveUploadedFile(buf, ext) {
   fs.writeFileSync(path.join(dir, key), buf);
   return key;
 }
-// Phase F: signed one-tap action links (cancel from SMS without login) + audit log
+// Phase F: signed one-tap action links (cancel from WhatsApp without login) + audit log
 function baseUrl(req) {
   const env = (process.env.APP_BASE_URL || "").replace(/\/$/, "");
   if (env) return env;
@@ -369,7 +369,7 @@ async function notify(ref, kind, appt, doctor) {
   const apptLink = ["created", "reminder"].includes(kind) ? actionLink("appt", ref) : "";
   const callLink = kind === "status" && appt.status === "confirmed" && appt.consultation_type === "video" && process.env.APP_BASE_URL ? `\n📹 رابط مكالمة الفيديو يوم الموعد: ${process.env.APP_BASE_URL}/call/${ref}?k=${callToken(ref)}` : "";
   const jobs = [
-    { channel: "sms", recipient: appt.phone, message: t.patient + callLink + (apptLink ? ` للإلغاء بنقرة واحدة دون تسجيل دخول: ${apptLink}` : "") },
+    { channel: "whatsapp", recipient: appt.phone, message: t.patient + callLink + (apptLink ? ` للإلغاء بنقرة واحدة دون تسجيل دخول: ${apptLink}` : "") },
     ...(doctor.whatsapp ? [{ channel: "whatsapp", recipient: doctor.whatsapp, message: t.clinic }] : []),
   ];
   for (const j of jobs) await sendNotification(ref, kind, j);
@@ -432,7 +432,7 @@ function runReminders() {
     for (const o of staleL) {
       store.setLabOrderStatus(o.ref, "cancelled");
       const lab = store.getLab(o.lab_id);
-      sendNotification(o.ref, "lab-expired", { channel: "sms", recipient: o.phone, message: `انتهت صلاحية طلب التحاليل ${o.ref} لدى ${lab ? lab.name : "المختبر"} لعدم تأكيده خلال ${hoursL} ساعة — أعد الحجز متى أردت من طبيبي عدن.` });
+      sendNotification(o.ref, "lab-expired", { channel: "whatsapp", recipient: o.phone, message: `انتهت صلاحية طلب التحاليل ${o.ref} لدى ${lab ? lab.name : "المختبر"} لعدم تأكيده خلال ${hoursL} ساعة — أعد الحجز متى أردت من طبيبي عدن.` });
       audit(null, "laborder.expire_pending", "lab_order", o.ref, `unconfirmed >${hoursL}h`);
     }
     if (staleL.length) console.log(`[lab-expire] cancelled ${staleL.length} stale pending lab order(s)`);
@@ -443,7 +443,7 @@ function runReminders() {
     for (const o of staleP) {
       store.setPharmacyOrderStatus(o.ref, "cancelled");
       const pharm = store.getPharmacy(o.pharmacy_id);
-      sendNotification(o.ref, "pharmacy-expired", { channel: "sms", recipient: o.phone, message: `انتهت صلاحية طلب الدواء ${o.ref} لدى ${pharm ? pharm.name : "الصيدلية"} لعدم تأكيده خلال ${hoursP} ساعة — أعد الطلب متى أردت من طبيبي عدن.` });
+      sendNotification(o.ref, "pharmacy-expired", { channel: "whatsapp", recipient: o.phone, message: `انتهت صلاحية طلب الدواء ${o.ref} لدى ${pharm ? pharm.name : "الصيدلية"} لعدم تأكيده خلال ${hoursP} ساعة — أعد الطلب متى أردت من طبيبي عدن.` });
       audit(null, "pharmacyorder.expire_pending", "pharmacy_order", o.ref, `unconfirmed >${hoursP}h`);
     }
     if (staleP.length) console.log(`[pharmacy-expire] cancelled ${staleP.length} stale pending pharmacy order(s)`);
@@ -455,12 +455,12 @@ function runReminders() {
     }
     for (const o of store.dueLabReminders()) {
       const lab = store.getLab(o.lab_id);
-      sendNotification(o.ref, "lab-reminder", { channel: "sms", recipient: o.phone, message: `تذكير: موعد سحب تحاليلك لدى ${lab ? lab.name : "المختبر"} غداً ${o.date} الساعة ${o.slot} (${o.home_collection ? "سحب منزلي" : "حضور للمختبر"})${labFastingNote(o)} — رقم الطلب ${o.ref}.${actionLink("lab", o.ref) ? " للإلغاء بنقرة: " + actionLink("lab", o.ref) : ""}` })
+      sendNotification(o.ref, "lab-reminder", { channel: "whatsapp", recipient: o.phone, message: `تذكير: موعد سحب تحاليلك لدى ${lab ? lab.name : "المختبر"} غداً ${o.date} الساعة ${o.slot} (${o.home_collection ? "سحب منزلي" : "حضور للمختبر"})${labFastingNote(o)} — رقم الطلب ${o.ref}.${actionLink("lab", o.ref) ? " للإلغاء بنقرة: " + actionLink("lab", o.ref) : ""}` })
         .then(() => store.markLabReminderSent(o.ref));
     }
     for (const o of store.stalePharmacyReminders()) {
       const pharm = store.getPharmacy(o.pharmacy_id);
-      sendNotification(o.ref, "pharmacy-reminder", { channel: "sms", recipient: o.phone, message: `طلبك ${o.ref} لدى ${pharm ? pharm.name : "الصيدلية"} قيد المراجعة منذ ساعتين — سنتابع مع الصيدلية ونعلمك بأي تحديث.${actionLink("pharm", o.ref) ? " للإلغاء بنقرة: " + actionLink("pharm", o.ref) : ""}` })
+      sendNotification(o.ref, "pharmacy-reminder", { channel: "whatsapp", recipient: o.phone, message: `طلبك ${o.ref} لدى ${pharm ? pharm.name : "الصيدلية"} قيد المراجعة منذ ساعتين — سنتابع مع الصيدلية ونعلمك بأي تحديث.${actionLink("pharm", o.ref) ? " للإلغاء بنقرة: " + actionLink("pharm", o.ref) : ""}` })
         .then(() => store.markPharmacyReminderSent(o.ref));
     }
   } catch (e) { console.error("[reminders]", e.message); }
@@ -504,10 +504,10 @@ async function api(req, res, seg) {
       const code = newOtp();
       store.saveOtp(phone, sha256(phone + ":" + code), new Date(Date.now() + 5 * 60 * 1000).toISOString());
       const msg = `رمزك في طبيبي عدن: ${code}. لا تشاركه مع أحد.`;
-      const id = store.addNotification({ ref: null, channel: "sms", recipient: phone, message: msg, status: "queued" });
-      const ok = await postWebhook({ kind: "otp", channel: "sms", recipient: phone, message: msg });
+      const id = store.addNotification({ ref: null, channel: "whatsapp", recipient: phone, message: msg, status: "queued" });
+      const ok = await postWebhook({ kind: "otp", channel: "whatsapp", recipient: phone, message: msg });
       store.setNotificationStatus(id, ok ? "sent" : "queued");
-      console.log(`[otp] ${phone}: ${ok ? "sent via webhook" : IS_PROD ? "queued (configure SMS provider)" : "dev code issued"}`);
+      console.log(`[otp] ${phone}: ${ok ? "sent via webhook" : IS_PROD ? "queued (configure WhatsApp provider)" : "dev code issued"}`);
       return sendJson(req, res, 200, { ok: true, expiresInMin: 5, ...(IS_PROD ? {} : { devCode: code }) });
     }
     if (seg[2] === "verify" && method === "POST") {
@@ -823,7 +823,7 @@ async function api(req, res, seg) {
     if (doc && senderRole === "patient" && doc.whatsapp)
       sendNotification(appt.ref, "message-clinic", { channel: "whatsapp", recipient: doc.whatsapp, message: `لديك رسالة جديدة من ${appt.patient_name} بخصوص الحجز ${appt.ref} — افتح لوحتك للرد داخل طبيبي عدن.` });
     if (senderRole !== "patient")
-      sendNotification(appt.ref, "message-patient", { channel: "sms", recipient: appt.phone, message: `وصلتك رسالة من عيادة ${doc ? doc.name : ""} بخصوص حجزك ${appt.ref} — افتح طبيبي عدن لقراءتها.` });
+      sendNotification(appt.ref, "message-patient", { channel: "whatsapp", recipient: appt.phone, message: `وصلتك رسالة من عيادة ${doc ? doc.name : ""} بخصوص حجزك ${appt.ref} — افتح طبيبي عدن لقراءتها.` });
     return sendJson(req, res, 201, { ok: true, message: msg });
   }
   if (seg[1] === "appointments" && seg[3] === "documents" && method === "POST") {
@@ -1003,7 +1003,7 @@ async function api(req, res, seg) {
       if (a.status === "cancelled") return fail(req, res, 409, "هذا الحجز ملغي أصلاً");
       if (a.status === "completed") return fail(req, res, 409, "لا يمكن إلغاء حجز مكتمل");
       store.setAppointmentStatus(a.ref, "cancelled");
-      audit(user, "appointment.cancel.link", "appointment", a.ref, "cancelled via signed SMS link");
+      audit(user, "appointment.cancel.link", "appointment", a.ref, "cancelled via signed WhatsApp link");
       const d = store.getDoctor(a.doctor_id);
       const updated = store.getAppointmentByRef(a.ref);
       if (d) { notify(a.ref, "cancelled", updated, d); notifyWaitlist(d, a.date, a.slot); }
@@ -1014,7 +1014,7 @@ async function api(req, res, seg) {
       if (!o) return fail(req, res, 404, "طلب التحاليل غير موجود");
       if (["completed", "cancelled"].includes(o.status)) return fail(req, res, 409, "هذا الطلب مغلق نهائياً");
       store.setLabOrderStatus(o.ref, "cancelled");
-      audit(user, "laborder.cancel.link", "lab_order", o.ref, "cancelled via signed SMS link");
+      audit(user, "laborder.cancel.link", "lab_order", o.ref, "cancelled via signed WhatsApp link");
       const lab = store.getLab(o.lab_id);
       if (lab && lab.whatsapp) sendNotification(o.ref, "lab-status", { channel: "whatsapp", recipient: lab.whatsapp, message: `أُلغي طلب التحاليل ${o.ref} (${o.patient_name}) من المريض برابط الإلغاء.` });
       return sendJson(req, res, 200, { ok: true, ref: o.ref, status: "cancelled" });
@@ -1024,7 +1024,7 @@ async function api(req, res, seg) {
       if (!o) return fail(req, res, 404, "طلب الدواء غير موجود");
       if (["delivered", "cancelled"].includes(o.status)) return fail(req, res, 409, "هذا الطلب مغلق نهائياً");
       store.setPharmacyOrderStatus(o.ref, "cancelled");
-      audit(user, "pharmacyorder.cancel.link", "pharmacy_order", o.ref, "cancelled via signed SMS link");
+      audit(user, "pharmacyorder.cancel.link", "pharmacy_order", o.ref, "cancelled via signed WhatsApp link");
       const pharm = store.getPharmacy(o.pharmacy_id);
       if (pharm && pharm.whatsapp) sendNotification(o.ref, "pharmacy-status", { channel: "whatsapp", recipient: pharm.whatsapp, message: `أُلغي طلب الدواء ${o.ref} (${o.patient_name}) من المريض برابط الإلغاء.` });
       return sendJson(req, res, 200, { ok: true, ref: o.ref, status: "cancelled" });
@@ -1058,7 +1058,7 @@ async function api(req, res, seg) {
     audit(user, "laborder.sample", "lab_order", order.ref, `sample -> ${sampleStatus}`);
     const lab = store.getLab(order.lab_id);
     const label = { received: "تم استلام العينة في المختبر", in_analysis: "العينة قيد التحليل الآن", ready: "التحليل جاهز — التقرير في التطبيق" }[sampleStatus];
-    sendNotification(order.ref, "lab-sample", { channel: "sms", recipient: order.phone, message: `تحديث عينة طلبك ${order.ref} لدى ${lab ? lab.name : "المختبر"}: ${label}.` });
+    sendNotification(order.ref, "lab-sample", { channel: "whatsapp", recipient: order.phone, message: `تحديث عينة طلبك ${order.ref} لدى ${lab ? lab.name : "المختبر"}: ${label}.` });
     return sendJson(req, res, 200, { ok: true, order: enrichLabOrder(store.getLabOrderByRef(order.ref)) });
   }
 
@@ -1135,7 +1135,7 @@ async function api(req, res, seg) {
     if (order.sample_status !== "ready") store.setLabSampleStatus(order.ref, "ready");
     audit(user, "labresult.upload", "lab_order", order.ref, rec.file_name);
     const lab = store.getLab(order.lab_id);
-    sendNotification(order.ref, "lab-result", { channel: "sms", recipient: order.phone, message: `نتيجة تحليلك لدى ${lab ? lab.name : "المختبر"} جاهزة الآن (${rec.file_name}) — افتح «حجوزاتي وطلباتي» في طبيبي عدن لتنزيل التقرير.` });
+    sendNotification(order.ref, "lab-result", { channel: "whatsapp", recipient: order.phone, message: `نتيجة تحليلك لدى ${lab ? lab.name : "المختبر"} جاهزة الآن (${rec.file_name}) — افتح «حجوزاتي وطلباتي» في طبيبي عدن لتنزيل التقرير.` });
     const { storage_key, ...pub } = rec;
     return sendJson(req, res, 201, { ok: true, result: pub });
   }
@@ -1348,7 +1348,7 @@ async function api(req, res, seg) {
     if (user.role === "lab" && user.lab_id !== order.lab_id) return fail(req, res, 403, "هذا الطلب ليس لمختبرك");
     if (!["pending", "confirmed"].includes(order.status)) return fail(req, res, 409, "لا يمكن تذكير طلب بحالة «" + order.status + "»");
     const lab = store.getLab(order.lab_id);
-    await sendNotification(order.ref, "lab-reminder", { channel: "sms", recipient: order.phone, message: `تذكير: موعد سحب تحاليلك لدى ${lab ? lab.name : "المختبر"} ${dayLabel(order.date)} الساعة ${order.slot} (${order.home_collection ? "سحب منزلي إلى: " + (order.address || "") : "حضور للمختبر"})${labFastingNote(order)} — رقم الطلب ${order.ref}.` });
+    await sendNotification(order.ref, "lab-reminder", { channel: "whatsapp", recipient: order.phone, message: `تذكير: موعد سحب تحاليلك لدى ${lab ? lab.name : "المختبر"} ${dayLabel(order.date)} الساعة ${order.slot} (${order.home_collection ? "سحب منزلي إلى: " + (order.address || "") : "حضور للمختبر"})${labFastingNote(order)} — رقم الطلب ${order.ref}.` });
     store.markLabReminderSent(order.ref);
     audit(user, "laborder.remind", "lab_order", order.ref, order.phone);
     return sendJson(req, res, 200, { ok: true });
@@ -1411,7 +1411,7 @@ async function api(req, res, seg) {
     if (status === "completed" && order.sample_status === "received") store.setLabSampleStatus(order.ref, "in_analysis");
     audit(user, "laborder.status", "lab_order", order.ref, `${order.status} -> ${status}`);
     const lab = store.getLab(order.lab_id);
-    if (isLab) sendNotification(order.ref, "lab-status", { channel: "sms", recipient: order.phone, message: `تحديث طلب التحاليل ${order.ref} لدى ${lab ? lab.name : "المختبر"}: ${status === "confirmed" ? "تم التأكيد — بانتظارك في الموعد" : status === "completed" ? "اكتمل السحب/التحليل — النتائج تصل عبر المختبر" : status === "no_show" ? "تم إغلاق الطلب لعدم الحضور — يمكنك الحجز مجدداً متى أردت" : "أُلغي الطلب"}.` });
+    if (isLab) sendNotification(order.ref, "lab-status", { channel: "whatsapp", recipient: order.phone, message: `تحديث طلب التحاليل ${order.ref} لدى ${lab ? lab.name : "المختبر"}: ${status === "confirmed" ? "تم التأكيد — بانتظارك في الموعد" : status === "completed" ? "اكتمل السحب/التحليل — النتائج تصل عبر المختبر" : status === "no_show" ? "تم إغلاق الطلب لعدم الحضور — يمكنك الحجز مجدداً متى أردت" : "أُلغي الطلب"}.` });
     return sendJson(req, res, 200, { ok: true, order: enrichLabOrder(store.getLabOrderByRef(order.ref)) });
   }
 
@@ -1566,7 +1566,7 @@ async function api(req, res, seg) {
     if (user.role !== "admin" && user.pharmacy_id !== order.pharmacy_id) return fail(req, res, 403, "هذا الطلب ليس لدى صيدليتك");
     if (!["pending", "confirmed", "preparing"].includes(order.status)) return fail(req, res, 409, "التذكير للطلبات قيد التنفيذ فقط");
     const pharm = store.getPharmacy(order.pharmacy_id);
-    await sendNotification(order.ref, "pharmacy-reminder", { channel: "sms", recipient: order.phone, message: `تذكير: طلب الدواء ${order.ref} لدى ${pharm ? pharm.name : "الصيدلية"} ما زال قيد التنفيذ — ${order.delivery_method === "delivery" ? "سيصلك توصيلاً إلى: " + (order.address || "") : "استلمه من الفرع عند إشعارك بجاهزيته"}. للاستفسار تواصل مع الصيدلية مباشرة.` });
+    await sendNotification(order.ref, "pharmacy-reminder", { channel: "whatsapp", recipient: order.phone, message: `تذكير: طلب الدواء ${order.ref} لدى ${pharm ? pharm.name : "الصيدلية"} ما زال قيد التنفيذ — ${order.delivery_method === "delivery" ? "سيصلك توصيلاً إلى: " + (order.address || "") : "استلمه من الفرع عند إشعارك بجاهزيته"}. للاستفسار تواصل مع الصيدلية مباشرة.` });
     audit(user, "pharmacyorder.remind", "pharmacy_order", order.ref, "");
     return sendJson(req, res, 200, { ok: true });
   }
@@ -1615,7 +1615,7 @@ async function api(req, res, seg) {
     store.setPharmacyOrderStatus(order.ref, status, quotePrice);
     audit(user, "pharmacyorder.status", "pharmacy_order", order.ref, `${order.status} -> ${status}${quotePrice !== undefined ? " quote=" + quotePrice : ""}`);
     const pharm = store.getPharmacy(order.pharmacy_id);
-    if (isPharm) sendNotification(order.ref, "pharmacy-status", { channel: "sms", recipient: order.phone, message: `تحديث طلب الدواء ${order.ref} لدى ${pharm ? pharm.name : "الصيدلية"}: ${status === "confirmed" ? `تم التأكيد — الإجمالي ${quotePrice} ر.ي` : status === "preparing" ? "جارٍ تجهيز طلبك" : status === "delivered" ? "تم تسليم طلبك بنجاح" : "أُلغي الطلب"}.` });
+    if (isPharm) sendNotification(order.ref, "pharmacy-status", { channel: "whatsapp", recipient: order.phone, message: `تحديث طلب الدواء ${order.ref} لدى ${pharm ? pharm.name : "الصيدلية"}: ${status === "confirmed" ? `تم التأكيد — الإجمالي ${quotePrice} ر.ي` : status === "preparing" ? "جارٍ تجهيز طلبك" : status === "delivered" ? "تم تسليم طلبك بنجاح" : "أُلغي الطلب"}.` });
     return sendJson(req, res, 200, { ok: true, order: enrichPharmacyOrder(store.getPharmacyOrderByRef(order.ref)) });
   }
 
@@ -2160,7 +2160,7 @@ async function api(req, res, seg) {
         ok: true,
         health: {
           config: {
-            smsProvider: !!process.env.NOTIFY_WEBHOOK_URL,
+            notifyProvider: !!process.env.NOTIFY_WEBHOOK_URL,
             payments: !!process.env.PAYMENT_WEBHOOK_URL,
             paymentSecret: !!process.env.PAYMENT_WEBHOOK_SECRET,
             actionLinkSecret: !!actionSecret(),
@@ -2282,7 +2282,7 @@ async function api(req, res, seg) {
       if (!phones.length) return fail(req, res, 400, "لا مستلمين في هذا الجمهور");
       if (phones.length > 1000) return fail(req, res, 400, `الجمهور كبير (${phones.length} رقماً) — الحد الأقصى 1000 في البث الواحد`);
       const rec = store.createBroadcast({ message, audience, count: phones.length, by: user.phone });
-      for (const ph of phones) sendNotification(null, "broadcast", { channel: "sms", recipient: ph, message });
+      for (const ph of phones) sendNotification(null, "broadcast", { channel: "whatsapp", recipient: ph, message });
       audit(user, "broadcast.send", "broadcast", rec.id, `audience=${audience} count=${phones.length}`);
       return sendJson(req, res, 201, { ok: true, broadcast: rec, queued: phones.length });
     }
@@ -2347,7 +2347,7 @@ const MANIFEST = {
   ],
 };
 const SW_JS = `
-const CACHE = "tabibi-v12";
+const CACHE = "tabibi-v13";
 const SHELL = ["/", "/icon.svg", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

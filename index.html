@@ -1024,7 +1024,7 @@ function updateAuthUI(){
 window.openAuth = () => {
   openModal(`
     <h2>👤 الدخول برقم الجوال</h2>
-    <div class="sub">بدون كلمة مرور: نرسل لك رمزاً من 6 أرقام SMS إلى جوالك. الأطباء: ادخل برقم جوال العيادة المسجل، المختبرات والصيدليات بأرقامهم المسجلة، والمشرف برقمه المعتمد.</div>
+    <div class="sub">بدون كلمة مرور: نرسل لك رمزاً من 6 أرقام عبر واتساب إلى جوالك. الأطباء: ادخل برقم جوال العيادة المسجل، المختبرات والصيدليات بأرقامهم المسجلة، والمشرف برقمه المعتمد.</div>
     <label class="f" for="auPhone">رقم الجوال</label><input id="auPhone" inputmode="tel" placeholder="7xxxxxxxx أو +9677xxxxxxxx" value="${esc(me?me.phone:"")}">
     <button class="btn" style="margin-top:14px" id="otpReqBtn" onclick="requestOtp()">إرسال الرمز</button>
     <div id="otpStep" hidden>
@@ -1042,7 +1042,7 @@ window.requestOtp = async () => {
   try {
     const res = await post("/api/auth/request", {phone});
     $("#otpStep").hidden=false;
-    if (res.devCode) { const h=$("#devHint"); h.hidden=false; h.innerHTML="🧪 <b>وضع تجريبي</b> — في الإنتاج يصل الرمز SMS. رمزك الآن: <b>"+esc(res.devCode)+"</b>"; }
+    if (res.devCode) { const h=$("#devHint"); h.hidden=false; h.innerHTML="🧪 <b>وضع تجريبي</b> — في الإنتاج يصل الرمز عبر واتساب. رمزك الآن: <b>"+esc(res.devCode)+"</b>"; }
     toast("تم إرسال الرمز إلى جوالك");
   } catch(e){ err.textContent=e.message; err.style.display="block"; }
 };
@@ -1062,7 +1062,7 @@ const LEGAL = {
   privacy: {title:"سياسة الخصوصية", html:`
     <p class="sub">آخر تحديث: ديسمبر 2026 — نسخة أولية تُراجع قانونياً قبل الإطلاق العلني.</p>
     <h3>ما الذي نجمعه؟</h3><p class="sub">عند الحجز نجمع: اسم المريض، رقم الجوال، الموعد المختار، وملاحظاتك الاختيارية عن سبب الزيارة. عند تسجيل الدخول نحتفظ بجلسة دخول على جهازك (كوكيز HttpOnly) فقط. لا نجمع بيانات موقعك ولا نبيع بياناتك لأي طرف.</p>
-    <h3>لماذا؟</h3><p class="sub">لإتمام حجزك، تأكيده لدى العيادة التي اخترتها، وتذكيرك بالموعد عبر SMS أو واتساب. تُشارك بيانات الحجز مع العيادة/الطبيب المختار حصراً، ومع مزوّدي الإرسال (SMS/WhatsApp) بالقدر اللازم للإرسال.</p>
+    <h3>لماذا؟</h3><p class="sub">لإتمام حجزك، تأكيده لدى العيادة التي اخترتها، وتذكيرك بالموعد عبر واتساب. تُشارك بيانات الحجز مع العيادة/الطبيب المختار حصراً، ومع مزوّد إرسال واتساب بالقدر اللازم للإرسال.</p>
     <h3>الاحتفاظ والحماية</h3><p class="sub">تُحفظ بيانات الحجز في قاعدة بيانات المنصة طوال فترة تقديم الخدمة ومتطلباتها النظامية، مع تقييد الوصول بالصلاحيات (المريض يرى حجوزه فقط، العيادة حجوزاتها فقط، الإدارة بقدر حاجتها التشغيلية). الملاحظات الصحية التي تكتبها طوعاً تُعامل كبيانات حساسة ولا تُعرض إلا للعيادة المختارة.</p>
     <h3>حقوقك</h3><p class="sub">لك طلب الاطلاع على بياناتك أو تصحيحها أو حذفها عبر قنوات التواصل المعلنة في التطبيق، وسنرد خلال مدة معقولة. يمكنك إلغاء أي حجز من «حجوزاتي».</p>
     <h3>التعديلات</h3><p class="sub">قد نحدّث هذه السياسة من وقت لآخر وسننشر النسخة المحدثة هنا.</p>`},
@@ -2347,7 +2347,7 @@ window.submitMineLabReview = async (ref, labId) => {
 };
 window.openLabResultUpload = ref => {
   window._resultRef = ref;
-  openModal(`<h2>📄 رفع تقرير نتيجة</h2><div class="sub">طلب ${esc(ref)} — سيصل التقرير للمريض مع إشعار SMS فور الرفع.</div>
+  openModal(`<h2>📄 رفع تقرير نتيجة</h2><div class="sub">طلب ${esc(ref)} — سيصل التقرير للمريض مع إشعار واتساب فور الرفع.</div>
   <label class="f" for="resFile">ملف التقرير (PDF أو صورة حتى 2MB)</label>
   <input type="file" id="resFile" accept=".pdf,image/png,image/jpeg" style="border:1.5px solid var(--line);border-radius:12px;padding:10px;width:100%">
   <label class="f" for="resNote">ملاحظة للمريض (توجهات الصيام/المتابعة — اختياري)</label>
@@ -2521,11 +2521,11 @@ async function admOverview(body) {
   const warns = [];
   if (h) {
     const c = h.config;
-    if (!c.smsProvider) warns.push("مزود SMS/WhatsApp غير مضبوط (NOTIFY_WEBHOOK_URL) — الإشعارات تُحفظ في الطابور ولن تصل فعلياً");
+    if (!c.notifyProvider) warns.push("مزود واتساب غير مضبوط (NOTIFY_WEBHOOK_URL) — الإشعارات تُحفظ في الطابور ولن تصل فعلياً");
     if (c.production && !c.payments) warns.push("بوابة الدفع الإلكتروني غير مفعّلة (PAYMENT_WEBHOOK_URL)");
     if (c.production && !c.paymentSecret) warns.push("سر ويبهوك الدفع مفقود — الدفع الإلكتروني سيُرفض في الإنتاج");
-    if (c.production && !c.actionLinkSecret) warns.push("سر روابط الإلغاء مفقود — روابط الإلغاء من SMS معطّلة في الإنتاج");
-    if (!c.appBaseUrl) warns.push("APP_BASE_URL غير مضبوط — روابط SMS قد تُبنى على localhost بدل نطاقك");
+    if (c.production && !c.actionLinkSecret) warns.push("سر روابط الإلغاء مفقود — روابط الإلغاء من واتساب معطّلة في الإنتاج");
+    if (!c.appBaseUrl) warns.push("APP_BASE_URL غير مضبوط — روابط الإلغاء قد تُبنى على localhost بدل نطاقك");
     if (c.maintenance) warns.push("وضع الصيانة مفعّل الآن — الحجوزات والطلبات مجمّدة للمرضى (يُدار من تبويب «إعلانات وبث»)");
     if (h.notifications.failed > 0) warns.push(`${h.notifications.failed} إشعار فاشل التسليم — راجع تبويب «التدقيق والإشعارات»`);
   }
@@ -2977,7 +2977,7 @@ async function admLogs(body) {
       <input id="admNotifRef" type="search" placeholder="مرجع الحجز/الطلب (مثال ADN-…)" value="${esc(ADM.notif.ref)}" style="min-width:200px" onkeydown="if(event.key==='Enter'){event.preventDefault();admNotifFilter();}">
       <button type="button" class="btn btn-sm" onclick="admNotifFilter()">🔍 فلترة</button>
     </div>
-    ${notifs.length ? notifs.map((n) => `<div class="appt"><div class="row"><b>#${n.id}</b><span>${esc(n.channel)}</span><span class="meta">${esc(n.recipient)}</span><span class="status ${n.status === "sent" ? "st-confirmed" : n.status === "failed" ? "st-cancelled" : "st-pending"}">${esc(n.status)} • محاولات: ${n.attempts}</span></div><div class="meta">${esc(n.appointment_ref || "—")} • ${esc(n.kind || "")} • ${esc((n.message || "").slice(0, 110))}</div>${n.status !== "sent" ? `<div class="acts"><button type="button" class="btn btn-sm btn-sec" onclick="admResendNotif(${n.id})">↻ إعادة إرسال الآن</button></div>` : ""}</div>`).join("") : '<p class="sub">لا إشعارات مطابقة</p>'}`;
+    ${notifs.length ? notifs.map((n) => `<div class="appt"><div class="row"><b>#${n.id}</b><span>${n.channel === "whatsapp" ? "واتساب 💬" : esc(n.channel)}</span><span class="meta">${esc(n.recipient)}</span><span class="status ${n.status === "sent" ? "st-confirmed" : n.status === "failed" ? "st-cancelled" : "st-pending"}">${esc(n.status)} • محاولات: ${n.attempts}</span></div><div class="meta">${esc(n.appointment_ref || "—")} • ${esc(n.kind || "")} • ${esc((n.message || "").slice(0, 110))}</div>${n.status !== "sent" ? `<div class="acts"><button type="button" class="btn btn-sm btn-sec" onclick="admResendNotif(${n.id})">↻ إعادة إرسال الآن</button></div>` : ""}</div>`).join("") : '<p class="sub">لا إشعارات مطابقة</p>'}`;
 }
 
 // ---------------------------------------------------------------- blocked phones + waitlist
@@ -3054,7 +3054,7 @@ async function admBroadcast(body) {
   const maintOn = !!st.maintenance;
   body.innerHTML = `
     <h3>📢 بث إعلان للمرضى</h3>
-    <p class="sub">تصل الرسالة SMS لكل رقم له نشاط على المنصة عبر مزود الإشعارات المضبوط (وتُحفظ بالطابور عند غيابه مؤقتاً). الأرقام المحظورة مستثناة تلقائياً. الحد الأقصى 1000 رقم في البث الواحد.</p>
+    <p class="sub">تصل الرسالة عبر واتساب لكل رقم له نشاط على المنصة عبر مزود الإشعارات المضبوط (وتُحفظ بالطابور عند غيابه مؤقتاً). الأرقام المحظورة مستثناة تلقائياً. الحد الأقصى 1000 رقم في البث الواحد.</p>
     <div class="flt-row">
       <select id="bcastAudience" aria-label="الجمهور">
         <option value="all">كل المرضى السابقين</option>
