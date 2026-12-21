@@ -749,4 +749,79 @@ step("admin login + stats + slot validation + create doctor OK");
   step("admin endpoints reject unauthenticated access");
 }
 
+// 16) Phase H (G3): broadcast announcements, maintenance mode, doctor performance + patient drill-downs
+{
+  await login(adminPhone);
+  r = await call("GET", "/api/admin/broadcast/preview?audience=all");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.count >= 1, "audience must include earlier smoke patients");
+  const bcastCount = r.json.count;
+  r = await call("POST", "/api/admin/broadcast", { message: "", audience: "all" });
+  assert.equal(r.status, 400);
+  r = await call("POST", "/api/admin/broadcast", { message: "إعلان اختبار من الإدارة", audience: "all" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.equal(r.json.queued, bcastCount);
+  r = await call("GET", "/api/admin/broadcasts?limit=5");
+  assert.ok(r.json.broadcasts.some((b) => b.message.includes("إعلان اختبار")), "broadcast history must contain the campaign");
+  r = await call("GET", "/api/admin/notifications?kind=broadcast&limit=5");
+  assert.ok(r.json.notifications.length >= 1 && r.json.notifications.every((n) => n.kind === "broadcast"));
+  step("broadcast: preview count, send queues notifications, history + kind filter OK");
+
+  r = await call("GET", "/api/admin/broadcast/preview?audience=all");
+  const beforeBlock = r.json.count;
+  r = await call("POST", "/api/admin/blocked-phones", { phone: "771234567", reason: "اختبار استثناء البث" });
+  assert.equal(r.status, 201);
+  r = await call("GET", "/api/admin/broadcast/preview?audience=all");
+  assert.equal(r.json.count, beforeBlock - 1, "blocked phone must be excluded from broadcast audience");
+  r = await call("DELETE", "/api/admin/blocked-phones/771234567");
+  assert.equal(r.status, 200);
+  step("broadcast audience excludes blocked phones");
+
+  r = await call("GET", `/api/admin/doctors/${doctor.id}/performance`);
+  assert.equal(r.status, 200, JSON.stringify(r.json).slice(0, 200));
+  assert.equal(r.json.doctor.id, doctor.id);
+  assert.ok(r.json.counts.total >= 2 && r.json.recent.length >= 1);
+  assert.equal(typeof r.json.revenue, "number");
+  r = await call("GET", "/api/admin/doctors/999999/performance");
+  assert.equal(r.status, 404);
+  step("doctor performance drill-down OK (counts/revenue/recent), missing doctor 404");
+
+  r = await call("GET", "/api/admin/patients/771234567");
+  assert.equal(r.status, 200, JSON.stringify(r.json).slice(0, 200));
+  assert.ok(r.json.counts.appointments >= 1 && r.json.counts.labOrders >= 1);
+  assert.equal(r.json.blocked, false);
+  r = await call("GET", "/api/admin/patients/770000111");
+  assert.equal(r.status, 404);
+  r = await call("GET", "/api/admin/patients/123");
+  assert.equal(r.status, 400);
+  step("patient drill-down OK (appointments+labs+pharmacy by phone), unknown 404, invalid 400");
+
+  r = await call("POST", "/api/admin/settings", { maintenance: true, maintenanceMessage: "صيانة مجدولة للاختبار" });
+  assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(r.json.maintenance, true);
+  cookie = "";
+  r = await call("GET", "/api/maintenance");
+  assert.equal(r.status, 200); assert.equal(r.json.on, true); assert.ok(r.json.message.includes("صيانة مجدولة"));
+  const slotM = await pickFreeSlot(doctor.id);
+  r = await call("POST", "/api/bookings/hold", { doctorId: doctor.id, date: slotM.date, slot: slotM.slot, phone: "771234567" });
+  assert.equal(r.status, 503, JSON.stringify(r.json)); assert.equal(r.json.code, "MAINTENANCE");
+  await login(adminPhone);
+  r = await call("GET", "/api/admin/health");
+  assert.equal(r.status, 200); assert.equal(r.json.health.config.maintenance, true);
+  r = await call("POST", "/api/admin/settings", { maintenance: false, maintenanceMessage: "" });
+  assert.equal(r.status, 200); assert.equal(r.json.maintenance, false);
+  cookie = "";
+  r = await call("GET", "/api/maintenance");
+  assert.equal(r.json.on, false);
+  r = await call("POST", "/api/bookings/hold", { doctorId: doctor.id, date: slotM.date, slot: slotM.slot, phone: "771234567" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  step("maintenance mode: patients frozen (503 MAINTENANCE), admin/auth fine, release restores");
+
+  cookie = "";
+  r = await call("POST", "/api/admin/broadcast", { message: "محاولة غير مصرحة", audience: "all" });
+  assert.ok([401, 403].includes(r.status));
+  r = await call("GET", "/api/admin/patients/771234567");
+  assert.ok([401, 403].includes(r.status));
+  step("broadcast + patient drill-down reject unauthenticated access");
+}
+
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

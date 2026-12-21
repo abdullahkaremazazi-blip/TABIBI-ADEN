@@ -360,6 +360,18 @@ async function api(req, res, seg) {
   const body = (method === "POST" || method === "PATCH") ? await readBody(req) : {};
   if (body === null) return fail(req, res, 400, "بيانات JSON غير صالحة");
 
+  // Phase H (G3): maintenance mode — freeze patient mutations, admin/auth/action/payments-callback exempt
+  const maintOn = store.getSetting("maintenance_mode", "") === "1";
+  if (maintOn && method !== "GET" && seg[1] && ["admin", "auth", "action"].includes(seg[1]) === false
+    && !(seg[1] === "payments" && seg[2] === "callback") && !(user && user.role === "admin")) {
+    return fail(req, res, 503, store.getSetting("maintenance_message", "") || "الخدمة متوقفة مؤقتاً للصيانة — نعتذر، جرّب لاحقاً", "MAINTENANCE");
+  }
+
+  // GET /api/maintenance (public banner state)
+  if (seg[1] === "maintenance" && method === "GET") {
+    return sendJson(req, res, 200, { ok: true, on: maintOn, message: store.getSetting("maintenance_message", "") });
+  }
+
   // GET /api/config
   if (seg[1] === "config" && method === "GET")
     return sendJson(req, res, 200, { ok: true, devOtp: !IS_PROD, maxBookingDays: MAX_BOOKING_DAYS, currency: "ر.ي", payment: "cash_at_clinic" });
@@ -1396,7 +1408,7 @@ async function api(req, res, seg) {
     }
     if (seg[2] === "notifications" && method === "GET") {
       const limit = Math.min(200, Math.max(1, parseInt(q.get("limit") || "100", 10) || 100));
-      return sendJson(req, res, 200, { ok: true, notifications: store.listNotifications({ status: q.get("status") || "", ref: (q.get("ref") || "").toUpperCase(), limit }) });
+      return sendJson(req, res, 200, { ok: true, notifications: store.listNotifications({ status: q.get("status") || "", ref: (q.get("ref") || "").toUpperCase(), kind: cleanStr(q.get("kind") || "", 30), limit }) });
     }
     if (seg[2] === "appointments" && method === "GET") {
       const doctorId = parseInt(q.get("doctorId") || "0", 10);
@@ -1564,6 +1576,7 @@ async function api(req, res, seg) {
             actionLinkSecret: !!actionSecret(),
             appBaseUrl: !!process.env.APP_BASE_URL,
             production: IS_PROD,
+            maintenance: store.getSetting("maintenance_mode", "") === "1",
           },
           notifications: store.opsQueues().notifications,
           dbSizeMb,
@@ -1630,15 +1643,103 @@ async function api(req, res, seg) {
 
     // ---- Phase G: saved settings (commission rate) ----
     if (seg[2] === "settings" && method === "GET") {
-      return sendJson(req, res, 200, { ok: true, commissionRate: store.getSetting("commission_rate", ""), envRate: process.env.COMMISSION_RATE || "0.05" });
+      return sendJson(req, res, 200, {
+        ok: true,
+        commissionRate: store.getSetting("commission_rate", ""), envRate: process.env.COMMISSION_RATE || "0.05",
+        maintenance: store.getSetting("maintenance_mode", "") === "1",
+        maintenanceMessage: store.getSetting("maintenance_message", ""),
+      });
     }
     if (seg[2] === "settings" && method === "POST") {
-      const rate = parseFloat(body.commissionRate);
-      if (!(rate >= 0 && rate <= 0.5)) return fail(req, res, 400, "نسبة العمولة يجب أن تكون بين 0 و0.5");
-      const val = String(Math.round(rate * 10000) / 10000);
-      store.setSetting("commission_rate", val);
-      audit(user, "settings.commission", "setting", "commission_rate", val);
-      return sendJson(req, res, 200, { ok: true, commissionRate: val });
+      let touched = false;
+      if (body.commissionRate !== undefined) {
+        const rate = parseFloat(body.commissionRate);
+        if (!(rate >= 0 && rate <= 0.5)) return fail(req, res, 400, "نسبة العمولة يجب أن تكون بين 0 و0.5");
+        const val = String(Math.round(rate * 10000) / 10000);
+        store.setSetting("commission_rate", val);
+        audit(user, "settings.commission", "setting", "commission_rate", val);
+        touched = true;
+      }
+      if (body.maintenance !== undefined) {
+        store.setSetting("maintenance_mode", body.maintenance ? "1" : "0");
+        audit(user, body.maintenance ? "settings.maintenance_on" : "settings.maintenance_off", "setting", "maintenance_mode", body.maintenance ? "1" : "0");
+        touched = true;
+      }
+      if (body.maintenanceMessage !== undefined) {
+        store.setSetting("maintenance_message", cleanStr(body.maintenanceMessage, 300));
+        touched = true;
+      }
+      if (!touched) return fail(req, res, 400, "لا تغييرات مُرسلة");
+      return sendJson(req, res, 200, {
+        ok: true, commissionRate: store.getSetting("commission_rate", ""),
+        maintenance: store.getSetting("maintenance_mode", "") === "1",
+        maintenanceMessage: store.getSetting("maintenance_message", ""),
+      });
+    }
+    // ---- Phase H (G3): broadcast announcements ----
+    if (seg[2] === "broadcast" && seg[3] === "preview" && method === "GET") {
+      const audience = cleanStr(q.get("audience") || "all", 20);
+      if (!["all", "recent"].includes(audience)) return fail(req, res, 400, "جمهور غير صالح");
+      return sendJson(req, res, 200, { ok: true, audience, count: store.broadcastAudience(audience).length });
+    }
+    if (seg[2] === "broadcast" && method === "POST") {
+      const message = cleanStr(body.message, 500);
+      if (message.length < 2) return fail(req, res, 400, "اكتب نص الإعلان");
+      const audience = cleanStr(body.audience || "all", 20);
+      if (!["all", "recent"].includes(audience)) return fail(req, res, 400, "جمهور غير صالح");
+      const phones = store.broadcastAudience(audience);
+      if (!phones.length) return fail(req, res, 400, "لا مستلمين في هذا الجمهور");
+      if (phones.length > 1000) return fail(req, res, 400, `الجمهور كبير (${phones.length} رقماً) — الحد الأقصى 1000 في البث الواحد`);
+      const rec = store.createBroadcast({ message, audience, count: phones.length, by: user.phone });
+      for (const ph of phones) sendNotification(null, "broadcast", { channel: "sms", recipient: ph, message });
+      audit(user, "broadcast.send", "broadcast", rec.id, `audience=${audience} count=${phones.length}`);
+      return sendJson(req, res, 201, { ok: true, broadcast: rec, queued: phones.length });
+    }
+    if (seg[2] === "broadcasts" && method === "GET") {
+      return sendJson(req, res, 200, { ok: true, broadcasts: store.listBroadcasts(parseInt(q.get("limit") || "50", 10)) });
+    }
+
+    // ---- Phase H (G3): doctor performance drill-down ----
+    if (seg[2] === "doctors" && seg[3] && seg[4] === "performance" && method === "GET") {
+      const id = Number(seg[3]);
+      const d = store.getDoctor(id);
+      if (!d) return fail(req, res, 404, "الطبيب غير موجود");
+      const all = store.listAppointmentsByDoctor(id, false);
+      const counts = { total: all.length, pending: 0, confirmed: 0, completed: 0, cancelled: 0 };
+      let revenue = 0, paidCount = 0, upcoming = 0;
+      const today = todayISO(0);
+      for (const a of all) {
+        if (counts[a.status] !== undefined) counts[a.status]++;
+        if (["paid_at_clinic", "paid_online"].includes(a.payment_status)) { revenue += a.price || 0; paidCount++; }
+        if (a.status !== "cancelled" && a.date >= today) upcoming++;
+      }
+      const recent = [...all].sort((a2, b2) => String(b2.created_at || "").localeCompare(String(a2.created_at || ""))).slice(0, 8)
+        .map((a) => ({ ref: a.ref, patient_name: a.patient_name, phone: a.phone, date: a.date, slot: a.slot, status: a.status, price: a.price, payment_status: a.payment_status, created_at: a.created_at }));
+      return sendJson(req, res, 200, {
+        ok: true,
+        doctor: { id: d.id, name: d.name, spec: d.spec, clinic: d.clinic, area: d.area, phone: d.phone, fee: d.fee, rating: d.rating, reviews_count: d.reviews_count, active: d.active },
+        counts, upcoming, revenue, paidCount, recent,
+      });
+    }
+
+    // ---- Phase H (G3): patient drill-down by phone ----
+    if (seg[2] === "patients" && seg[3] && method === "GET") {
+      const phone = normalizePhone(seg[3]);
+      if (!phone) return fail(req, res, 400, "رقم جوال غير صحيح");
+      const appts = store.listAppointmentsByPhone(phone);
+      const labs = store.listLabOrdersByPhone(phone);
+      const pharms = store.adminPharmacyOrders({ search: phone, limit: 100 }).rows.filter((o) => o.phone === phone);
+      if (!appts.length && !labs.length && !pharms.length) return fail(req, res, 404, "لا نشاط لهذا الرقم على المنصة");
+      const blk = store.listBlockedPhones(phone).find((b) => b.phone === phone);
+      return sendJson(req, res, 200, {
+        ok: true, phone,
+        blocked: !!blk, blockReason: blk ? blk.reason || "" : "",
+        family: store.listFamilyMembers(phone),
+        appointments: appts.slice(0, 30).map(enrichAppointment),
+        labOrders: labs.slice(0, 30).map(enrichLabOrder),
+        pharmacyOrders: pharms.slice(0, 30).map(enrichPharmacyOrder),
+        counts: { appointments: appts.length, labOrders: labs.length, pharmacyOrders: pharms.length },
+      });
     }
   }
   return fail(req, res, 404, "المسار غير موجود");

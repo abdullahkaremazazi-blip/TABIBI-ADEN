@@ -264,8 +264,12 @@
     <div class="grid" id="pharmGrid"><div class="meta" style="padding:20px"><span class="spin"></span> جارٍ تحميل الصيدليات…</div></div>
   </section>
 
+  <div id="maintBanner" hidden><div class="queue-alert" style="margin:12px 0;display:flex;gap:10px;align-items:center"><b style="flex:1">🚧 <span id="maintMsgText"></span></b><button type="button" class="icon-btn" onclick="document.getElementById('maintBanner').hidden=true" aria-label="إغلاق التنبيه">✕</button></div></div>
+
   <section id="adminPanel" hidden>
     <div class="sec-head"><div><h2>🛡️ لوحة الإدارة</h2><p>إدارة العمليات والمنشآت والتقارير المالية والتدقيق — كل ما يحتاجه المشرف في مكان واحد</p></div>
+    <button type="button" class="btn btn-sec btn-sm" onclick="admTab(ADM.tab)">↻ تحديث الآن</button>
+    <button type="button" class="btn btn-sec btn-sm" id="admAutoBtn" onclick="admToggleAuto()">🔄 التحديث التلقائي: يعمل</button>
     <button type="button" class="btn btn-sec btn-sm" onclick="closeAdmin()">← العودة للمتجر</button></div>
     <div class="admin-tabs" id="adminTabs">
       <button type="button" class="chip" data-atab="overview" onclick="admTab('overview')">📊 نظرة عامة</button>
@@ -277,6 +281,7 @@
       <button type="button" class="chip" data-atab="finance" onclick="admTab('finance')">🧾 المالية</button>
       <button type="button" class="chip" data-atab="logs" onclick="admTab('logs')">📜 التدقيق والإشعارات</button>
       <button type="button" class="chip" data-atab="blocked" onclick="admTab('blocked')">⛔ الحظر والانتظار</button>
+      <button type="button" class="chip" data-atab="broadcast" onclick="admTab('broadcast')">📢 إعلانات وبث</button>
     </div>
     <div id="adminTabBody"><p class="sub"><span class="spin"></span> جارٍ تحميل لوحة الإدارة…</p></div>
   </section>
@@ -1434,7 +1439,7 @@ window.removeFamily = async id => {
 
 // -------------------------------------------------- Phase G: admin console
 const ADM = {
-  tab: "overview", days: 14,
+  tab: "overview", days: 14, autoRefresh: true,
   appt: { page: 1, q: "", status: "", doctorId: "", from: "", to: "" },
   labO: { page: 1, q: "", status: "", labId: "", from: "", to: "" },
   pharmO: { page: 1, q: "", status: "", pharmacyId: "", from: "", to: "" },
@@ -1486,6 +1491,7 @@ window.admTab = async (t) => {
     else if (t === "finance") await admFinanceTab(body);
     else if (t === "logs") await admLogs(body);
     else if (t === "blocked") await admBlocked(body);
+    else if (t === "broadcast") await admBroadcast(body);
   } catch (e) { body.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 };
 window.admGo = (tab, field, value) => {
@@ -1519,6 +1525,7 @@ async function admOverview(body) {
     if (c.production && !c.paymentSecret) warns.push("سر ويبهوك الدفع مفقود — الدفع الإلكتروني سيُرفض في الإنتاج");
     if (c.production && !c.actionLinkSecret) warns.push("سر روابط الإلغاء مفقود — روابط الإلغاء من SMS معطّلة في الإنتاج");
     if (!c.appBaseUrl) warns.push("APP_BASE_URL غير مضبوط — روابط SMS قد تُبنى على localhost بدل نطاقك");
+    if (c.maintenance) warns.push("وضع الصيانة مفعّل الآن — الحجوزات والطلبات مجمّدة للمرضى (يُدار من تبويب «إعلانات وبث»)");
     if (h.notifications.failed > 0) warns.push(`${h.notifications.failed} إشعار فاشل التسليم — راجع تبويب «التدقيق والإشعارات»`);
   }
   const qList = (rows, render) => rows && rows.length ? `<div style="margin-top:8px">${rows.slice(0, 5).map(render).join("")}</div>` : '<div class="meta" style="margin-top:6px">لا شيء عالق ✓</div>';
@@ -1586,6 +1593,11 @@ async function admAppts(body) {
       <button type="button" class="btn btn-sm" onclick="admApptSearch()">🔍 بحث</button>
       <button type="button" class="btn btn-sm btn-sec" onclick="admApptReset()">إعادة تعيين</button>
     </div>
+    <div class="flt-row">
+      <span class="meta"><b>👤 ملف مريض كامل برقم الجوال:</b></span>
+      <input id="admPatientPhone" type="tel" inputmode="tel" placeholder="7xxxxxxxx" style="min-width:160px" onkeydown="if(event.key==='Enter'){event.preventDefault();admPatientSearch();}">
+      <button type="button" class="btn btn-sm btn-sec" onclick="admPatientSearch()">🔍 عرض الملف</button>
+    </div>
     ${d.appointments.length ? d.appointments.map((a) => apptRow(a, true)).join("") : '<p class="sub">لا حجوزات مطابقة للفلتر</p>'}
     ${admPager(d.page, d.pages, d.total, "admApptPage")}`;
 }
@@ -1602,7 +1614,7 @@ function admLabRow(o) {
 }
 window.admSetLabStatus = async (ref, status) => {
   if (!confirm("إلغاء طلب التحاليل هذا؟ سيصل المريض إشعار بالإلغاء.")) return;
-  try { await patch("/api/lab-orders/" + ref + "/status", { status }); toast("تم إلغاء الطلب"); admTab(ADM.tab); }
+  try { await patch("/api/lab-orders/" + ref + "/status", { status }); toast("تم إلغاء الطلب"); closeModal(); admTab(ADM.tab); }
   catch (e) { toast(e.message); }
 };
 async function admLabOrders(body) {
@@ -1641,7 +1653,7 @@ function admPharmRow(o) {
 }
 window.admSetPharmStatus = async (ref, status) => {
   if (!confirm("إلغاء طلب الدواء هذا؟ سيصل المريض إشعار بالإلغاء.")) return;
-  try { await patch("/api/pharmacy-orders/" + ref + "/status", { status }); toast("تم إلغاء الطلب"); admTab(ADM.tab); }
+  try { await patch("/api/pharmacy-orders/" + ref + "/status", { status }); toast("تم إلغاء الطلب"); closeModal(); admTab(ADM.tab); }
   catch (e) { toast(e.message); }
 };
 async function admPharmOrders(body) {
@@ -1701,7 +1713,7 @@ async function admFacilities(body) {
   let rowsHtml = '<p class="sub">لا نتائج مطابقة</p>';
   if (shown.length) {
     if (kind === "doctors") rowsHtml = shown.map((d) => `<div class="appt"><div class="row"><b>${esc(d.name)}</b><span>${esc(d.spec)} — ${esc(d.clinic)} • ${esc(d.area)}</span><span class="meta">${esc(d.phone || "بدون جوال")} • الكشفية ${fmt(d.fee)} ر.ي</span>${admFacBadges(d)}</div>
-      <div class="acts"><button type="button" class="btn btn-sm btn-sec" onclick="admEditDoctor(${d.id})">✏️ تعديل</button><button type="button" class="btn btn-sm ${admOn(d) ? "btn-danger" : ""}" onclick="admToggleFac('doctors',${d.id},'${esc(d.name)}')">${admOn(d) ? "إيقاف الظهور" : "إعادة التفعيل"}</button><button type="button" class="icon-btn" onclick="copyEntityLink('/doctor/${d.id}')" title="نسخ الرابط" aria-label="نسخ الرابط">🔗</button></div></div>`).join("");
+      <div class="acts"><button type="button" class="btn btn-sm btn-sec" onclick="admEditDoctor(${d.id})">✏️ تعديل</button><button type="button" class="btn btn-sm btn-sec" onclick="admDoctorPerf(${d.id})">📊 الأداء</button><button type="button" class="btn btn-sm ${admOn(d) ? "btn-danger" : ""}" onclick="admToggleFac('doctors',${d.id},'${esc(d.name)}')">${admOn(d) ? "إيقاف الظهور" : "إعادة التفعيل"}</button><button type="button" class="icon-btn" onclick="copyEntityLink('/doctor/${d.id}')" title="نسخ الرابط" aria-label="نسخ الرابط">🔗</button></div></div>`).join("");
     else if (kind === "labs") rowsHtml = shown.map((l) => `<div class="appt"><div class="row"><b>🧪 ${esc(l.name)}</b><span>${esc(l.area)}</span><span class="meta">${esc(l.phone || "بدون جوال")} • ${(l.tests || []).length} فحصاً${l.homeCollection ? " • 🏠 سحب منزلي" : ""}</span>${admFacBadges(l)}</div>
       <div class="acts"><button type="button" class="btn btn-sm btn-sec" onclick="admEditLab(${l.id})">✏️ تعديل</button><button type="button" class="btn btn-sm ${admOn(l) ? "btn-danger" : ""}" onclick="admToggleFac('labs',${l.id},'${esc(l.name)}')">${admOn(l) ? "إيقاف الظهور" : "إعادة التفعيل"}</button><button type="button" class="icon-btn" onclick="copyEntityLink('/lab/${l.id}')" title="نسخ الرابط" aria-label="نسخ الرابط">🔗</button></div></div>`).join("");
     else rowsHtml = shown.map((ph) => `<div class="appt"><div class="row"><b>💊 ${esc(ph.name)}</b><span>${esc(ph.area)}</span><span class="meta">${esc(ph.phone || "بدون جوال")} • ${ph.delivery ? "🛵 توصيل " + fmt(ph.deliveryFee || 0) + " ر.ي" : "استلام فقط"}${ph.is24h ? " • 🌙 24 ساعة" : ""}</span>${admFacBadges(ph)}</div>
@@ -2004,6 +2016,147 @@ async function admBlocked(body) {
 }
 
 
+// -------------------------------------------------- Phase H (G3): broadcast, maintenance, drill-downs, auto-refresh
+window.checkMaintenance = async () => {
+  try {
+    const d = await api("/api/maintenance");
+    const b = $("#maintBanner");
+    if (!b) return;
+    if (d.on) { $("#maintMsgText").textContent = d.message || "الخدمة متوقفة مؤقتاً للصيانة — نعتذر عن الإزعاج، نعود قريباً."; b.hidden = false; }
+    else b.hidden = true;
+  } catch (e) {}
+};
+window.admToggleAuto = () => {
+  ADM.autoRefresh = !ADM.autoRefresh;
+  const b = $("#admAutoBtn");
+  if (b) b.textContent = ADM.autoRefresh ? "🔄 التحديث التلقائي: يعمل" : "🔄 التحديث التلقائي: متوقف";
+};
+function admAutoTick() {
+  if (!ADM.autoRefresh) return;
+  const panel = $("#adminPanel");
+  if (!panel || panel.hidden) return;
+  if (document.hidden) return;
+  if (document.querySelector("#overlay.open")) return;
+  const ae = document.activeElement;
+  if (ae && ["INPUT", "SELECT", "TEXTAREA"].includes(ae.tagName)) return;
+  admTab(ADM.tab);
+}
+setInterval(admAutoTick, 60000);
+
+// ---- broadcast + maintenance tab ----
+async function admBroadcast(body) {
+  const [hist, st] = await Promise.all([
+    api("/api/admin/broadcasts").catch(() => ({ broadcasts: [] })),
+    api("/api/admin/settings").catch(() => ({})),
+  ]);
+  const list = hist.broadcasts || [];
+  const maintOn = !!st.maintenance;
+  body.innerHTML = `
+    <h3>📢 بث إعلان للمرضى</h3>
+    <p class="sub">تصل الرسالة SMS لكل رقم له نشاط على المنصة عبر مزود الإشعارات المضبوط (وتُحفظ بالطابور عند غيابه مؤقتاً). الأرقام المحظورة مستثناة تلقائياً. الحد الأقصى 1000 رقم في البث الواحد.</p>
+    <div class="flt-row">
+      <select id="bcastAudience" aria-label="الجمهور">
+        <option value="all">كل المرضى السابقين</option>
+        <option value="recent">نشطون آخر 30 يوماً</option>
+      </select>
+      <span class="meta" id="bcastCount">— لم يُحسب العدد بعد</span>
+      <button type="button" class="btn btn-sm btn-sec" onclick="admBroadcastPreview()">👁 معاينة العدد</button>
+    </div>
+    <textarea id="bcastMsg" rows="3" maxlength="500" placeholder="اكتب نص الإعلان… مثال: طبيبي عدن: فتحت عيادة د. فلان حجوزات الغد الآن. شفاك الله." style="width:100%;border:1.5px solid var(--line);border-radius:12px;padding:12px" oninput="document.getElementById('bcastLen').textContent=(this.value.length)+' / 500'"></textarea>
+    <div class="meta"><span id="bcastLen">0 / 500</span></div>
+    <button type="button" class="btn" style="margin-top:10px" onclick="admBroadcastSend()">📢 إرسال الإعلان الآن</button>
+    <h3 style="margin:24px 0 8px">🧾 سجل البث السابق (${list.length})</h3>
+    ${list.length ? list.map((b) => `<div class="appt"><div class="row"><b>#${b.id}</b><span class="meta">${b.audience === "recent" ? "نشطون آخر 30 يوماً" : "كل المرضى"} • ${b.recipients} رقماً</span></div><div class="meta">${esc(b.message)}</div><div class="meta">أرسله ${esc(b.created_by || "")} • ${esc((b.created_at || "").replace("T", " "))}</div></div>`).join("") : '<p class="sub">لا بث سابق بعد</p>'}
+    <h3 style="margin:24px 0 8px">🚧 وضع الصيانة</h3>
+    <div class="queue-alert">${maintOn ? `<b>وضع الصيانة مفعّل الآن</b> — الحجوزات والطلبات مجمّدة للمرضى (التصفح وتسجيل الدخول والإدارة تعمل كالمعتاد). الرسالة الظاهرة للمرضى: «${esc(st.maintenanceMessage || "الخدمة متوقفة مؤقتاً للصيانة")}»` : `<b>وضع الصيانة متوقف</b> — الخدمة تعمل طبيعياً للجميع.`}</div>
+    <div class="flt-row" style="margin-top:10px">
+      <input id="maintMsg" type="text" placeholder="رسالة الصيانة للمرضى (اختياري)" value="${esc(st.maintenanceMessage || "")}" style="flex:2;min-width:220px">
+      <button type="button" class="btn btn-sm ${maintOn ? "" : "btn-danger"}" onclick="admToggleMaintenance(${!maintOn})">${maintOn ? "✅ إلغاء وضع الصيانة — عودة الخدمة" : "🚧 تفعيل وضع الصيانة"}</button>
+    </div>`;
+}
+window.admBroadcastPreview = async () => {
+  try { const d = await api("/api/admin/broadcast/preview?audience=" + encodeURIComponent(($("#bcastAudience") || {}).value || "all")); $("#bcastCount").textContent = "المستلمون المتوقعون: " + d.count + " رقماً"; }
+  catch (e) { toast(e.message); }
+};
+window.admBroadcastSend = async () => {
+  const msg = (($("#bcastMsg") || {}).value || "").trim();
+  if (msg.length < 2) return toast("اكتب نص الإعلان أولاً");
+  const audience = ($("#bcastAudience") || {}).value || "all";
+  try {
+    const pv = await api("/api/admin/broadcast/preview?audience=" + encodeURIComponent(audience));
+    if (!pv.count) return toast("لا يوجد مستلمون في هذا الجمهور");
+    if (!confirm(`إرسال الإعلان إلى ${pv.count} رقم؟ لا يمكن التراجع بعد بدء الإرسال.`)) return;
+    const r = await post("/api/admin/broadcast", { message: msg, audience });
+    toast(`تم إرسال البث إلى ${r.queued} رقماً ✓`); admTab("broadcast");
+  } catch (e) { toast(e.message); }
+};
+window.admToggleMaintenance = async (turnOn) => {
+  const msg = (($("#maintMsg") || {}).value || "").trim();
+  if (turnOn && !confirm("تفعيل وضع الصيانة الآن؟ ستُجمَّد الحجوزات والطلبات للمرضى فوراً، وستبقى الإدارة وتسجيل الدخول يعملان.")) return;
+  try { await post("/api/admin/settings", { maintenance: turnOn, maintenanceMessage: msg }); toast(turnOn ? "🚧 فُعّل وضع الصيانة" : "✅ أُلغي وضع الصيانة — عادت الخدمة"); checkMaintenance(); admTab("broadcast"); }
+  catch (e) { toast(e.message); }
+};
+
+// ---- doctor performance drill-down ----
+window.admDoctorPerf = async (id) => {
+  try {
+    const d = await api("/api/admin/doctors/" + id + "/performance");
+    const doc = d.doctor;
+    const card = (v, l) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
+    openModal(`<h2>📊 أداء ${esc(doc.name)}</h2>
+    <div class="sub">${esc(doc.spec)} • ${esc(doc.clinic)} • ${esc(doc.area)}${doc.phone ? " • " + esc(doc.phone) : ""} ${admOn(doc) ? '<span class="status badge-on">نشط</span>' : '<span class="status badge-off">موقوف</span>'}</div>
+    <div class="admin-stats">
+      ${card(d.counts.total, "كل الحجوزات")}${card(d.counts.completed, "مكتملة")}${card(d.counts.pending, "بانتظار التأكيد")}${card(d.counts.cancelled, "ملغية")}
+      ${card(d.upcoming, "قادمة")}${card(fmt(d.revenue), "محصّل (ر.ي)")}${card(d.paidCount, "حجز مدفوع")}${card(doc.reviews_count ? doc.rating + " ★ (" + doc.reviews_count + ")" : "—", "التقييم العام")}
+    </div>
+    <h3 style="margin:14px 0 8px">أحدث حجوزاته</h3>
+    ${d.recent.length ? d.recent.map((a) => `<div class="appt"><div class="row"><b>${esc(a.ref)}</b><span>${esc(a.patient_name)}</span><span class="status st-${esc(a.status)}">${STATUS_AR[a.status] || esc(a.status)}</span></div><div class="meta">📅 ${esc(a.date)} ${esc(a.slot)} • ${fmt(a.price || 0)} ر.ي • ${esc(a.payment_status || "")}</div></div>`).join("") : '<p class="sub">لا حجوزات بعد</p>'}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+      <button type="button" class="btn btn-sm" onclick="closeModal();admGo('appts','doctorId','${doc.id}')">كل حجوزاته في تبويب الحجوزات</button>
+      <button type="button" class="btn btn-sm btn-sec" onclick="admEditDoctor(${doc.id})">✏️ تعديل البيانات</button>
+    </div>`, true);
+  } catch (e) { toast(e.message); }
+};
+
+// ---- patient drill-down by phone ----
+window.admPatientSearch = () => {
+  const v = (($("#admPatientPhone") || {}).value || "").trim();
+  if (v.replace(/\D/g, "").length < 9) return toast("أدخل رقم جوال صحيحاً للبحث في ملف المريض");
+  admPatient(v);
+};
+window.admPatientToggleBlock = async (phone, isBlocked) => {
+  try {
+    if (isBlocked) { await del("/api/admin/blocked-phones/" + phone); toast("تم إلغاء الحظر"); }
+    else {
+      if (!confirm(`حظر الرقم ${phone} من الحجز نهائياً؟ لن يتمكن صاحبه من إنشاء حجوزات أو طلبات جديدة.`)) return;
+      await post("/api/admin/blocked-phones", { phone, reason: "حُظر من ملف المريض في لوحة الإدارة" }); toast("تم حظر الرقم ⛔");
+    }
+    admPatient(phone);
+  } catch (e) { toast(e.message); }
+};
+window.admPatient = async (phone) => {
+  try {
+    const d = await api("/api/admin/patients/" + encodeURIComponent(phone));
+    const card = (v, l) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
+    openModal(`<h2>👤 ملف المريض <span dir="ltr">${esc(d.phone)}</span></h2>
+    ${d.blocked ? `<div class="queue-alert" style="margin-bottom:12px"><b>⛔ هذا الرقم محظور من الخدمة</b> — ${esc(d.blockReason || "بدون سبب مدوّن")}</div>` : ""}
+    <div class="admin-stats">
+      ${card(d.counts.appointments, "حجز طبيب")}${card(d.counts.labOrders, "طلب تحاليل")}${card(d.counts.pharmacyOrders, "طلب دواء")}${card(d.family.length, "فرد عائلة مسجل")}
+    </div>
+    ${d.family.length ? `<div class="meta" style="margin-top:8px">👨‍👩‍👧 العائلة: ${d.family.map((fm) => esc(fm.name) + (fm.relation ? " (" + esc(fm.relation) + ")" : "")).join("، ")}</div>` : ""}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0">
+      <button type="button" class="btn btn-sm ${d.blocked ? "" : "btn-danger"}" onclick="admPatientToggleBlock('${esc(d.phone)}',${d.blocked})">${d.blocked ? "✅ إلغاء الحظر" : "⛔ حظر هذا الرقم"}</button>
+      <button type="button" class="btn btn-sm btn-sec" onclick="closeModal();admGo('appts','q','${esc(d.phone)}')">حجوزاته في تبويب الحجوزات</button>
+    </div>
+    <h3 style="margin:12px 0 8px">🗓️ حجوزات الأطباء</h3>
+    ${d.appointments.length ? d.appointments.map((a) => apptRow(a, false)).join("") : '<p class="sub">لا حجوزات</p>'}
+    ${d.labOrders.length ? `<h3 style="margin:16px 0 8px">🧪 طلبات التحاليل</h3>` + d.labOrders.map(admLabRow).join("") : ""}
+    ${d.pharmacyOrders.length ? `<h3 style="margin:16px 0 8px">💊 طلبات الأدوية</h3>` + d.pharmacyOrders.map(admPharmRow).join("") : ""}
+    `, true);
+  } catch (e) { toast(e.message); }
+};
+
+
 // ------------------------------------------------------------------- events
 $("#authBtn").onclick = () => openAuth();
 $("#mineBtn").onclick = () => openMine();
@@ -2049,6 +2202,7 @@ $("#retryBtn").onclick = () => { if (state.favOnly){resetAll();} else loadDoctor
   } catch(e) { $("#statDoctors").textContent="—"; $("#statSpecs").textContent="—"; }
   buildChips();
   loadLabs(); loadPharmacies();
+  checkMaintenance();
   await loadDoctors();
   const dm = location.pathname.match(/\/doctor\/(\d+)/);
   if (dm) openProfile(parseInt(dm[1], 10));
