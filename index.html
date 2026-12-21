@@ -128,6 +128,17 @@
   .status{display:inline-block;font-size:12.5px;font-weight:900;padding:4px 12px;border-radius:999px}
   .st-pending{background:#fef3dd;color:#8a5c00}.st-confirmed{background:#e2f5e9;color:#13733c}
   .st-completed{background:#e3edfd;color:#2456a6}.st-cancelled{background:#eee;color:#666}
+  .st-no_show{background:#fde3e3;color:#8f1d1d}
+  .badge{background:#d92632;color:#fff;border-radius:999px;padding:1px 8px;font-size:11px;font-weight:800;margin-inline-start:4px}
+  .clinic-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 10px}
+  .clinic-tab{border:1.5px solid var(--line);background:#fff;border-radius:999px;padding:8px 16px;font-weight:800;cursor:pointer;font-family:inherit}
+  .clinic-tab.sel{background:var(--brand);color:#fff;border-color:var(--brand)}
+  .stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin:12px 0}
+  .stat-card{background:#fff;border:1.5px solid var(--line);border-radius:14px;padding:12px;text-align:center}
+  .stat-card b{display:block;font-size:20px;color:var(--brand)}
+  .stat-card span{font-size:12px;color:var(--muted)}
+  .doc-photo{width:64px;height:64px;border-radius:50%;object-fit:cover;border:2px solid var(--line)}
+  @media print{body>*:not(#printArea){display:none!important}#printArea{display:block!important;background:#fff;color:#000}.print-table{width:100%;border-collapse:collapse;margin-top:10px}.print-table th,.print-table td{border:1px solid #888;padding:6px 8px;text-align:right;font-size:13px}}
   .appt{border:1.5px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px;background:#fcfefe}
   .appt .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
   .appt .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
@@ -164,6 +175,7 @@
 </style>
 </head>
 <body>
+<div id="printArea" hidden></div>
 
 <header>
   <div class="wrap nav">
@@ -319,7 +331,7 @@
 "use strict";
 const SPEC_ICONS = {"الكل":"🩺","أمراض باطنية":"🫀","طب أطفال":"👶","نساء وولادة":"🤰","طب أسنان":"🦷","أمراض جلدية":"✨","أمراض قلب":"❤️","طب عيون":"👁️","عظام ومفاصل":"🦴","أنف وأذن وحنجرة":"👂","مخ وأعصاب":"🧠"};
 const WD_NAMES = ["الأحد","الاثنين","الثلاثاء","الأربعاء","الخميس","الجمعة","السبت"];
-const STATUS_AR = {pending:"بانتظار التأكيد",confirmed:"مؤكد ✓",completed:"تمت الزيارة",cancelled:"ملغي"};
+const STATUS_AR = {pending:"بانتظار التأكيد",confirmed:"مؤكد ✓",completed:"تمت الزيارة",cancelled:"ملغي",no_show:"لم يحضر ✗"};
 const state = {spec:"الكل",q:"",area:"",sort:"rating",gender:"",insurance:"",minRating:0,maxFee:0,avail:false,favOnly:false};
 let doctors = [], allSpecs = [], me = null, BK = null;
 
@@ -774,6 +786,7 @@ function updateAuthUI(){
     dash.textContent = me.role==="admin"?"🛡️ لوحة الإدارة":me.role==="lab"?"🧪 لوحة المختبر":me.role==="pharmacy"?"💊 لوحة الصيدلية":"لوحتي";
     b.onclick = async () => { if(confirm("تسجيل الخروج؟")) { try{await post("/api/auth/logout",{});}catch(e){} me=null; updateAuthUI(); toast("تم الخروج"); } };
     dash.hidden = !(me.role==="doctor"||me.role==="admin"||me.role==="lab"||me.role==="pharmacy");
+    if (me.role==="doctor") refreshDashBadge();
   } else {
     b.textContent="👤 دخول"; b.classList.remove("logged"); b.onclick=()=>openAuth(); dash.hidden=true;
   }
@@ -865,7 +878,7 @@ function apptRow(a, actions){
   </div>`:""}</div>`;
 }
 window.dashStatus = async (ref, status, extra) => {
-  try { await patch("/api/appointments/"+ref+"/status", {status, ...(extra||{})}); toast("تم تحديث الحجز"); openDashboard(); }
+  try { await patch("/api/appointments/"+ref+"/status", {status, ...(extra||{})}); toast(status==="no_show" ? "تم تسجيل عدم الحضور — وصل المريض إشعار" : "تم تحديث الحجز"); if ($("#clinicList")) refreshClinic(); else openDashboard(); }
   catch(e){ toast(e.message); }
 };
 window.addHoliday = async () => { const v=$("#holDate").value; if(!v) return toast("اختر تاريخ الإجازة أولاً"); try{ await patch("/api/doctor/holidays",{date:v,action:"add"}); toast("أُضيفت الإجازة — اختفت من التوفر فوراً"); openDashboard(); }catch(e){ toast(e.message); } };
@@ -881,7 +894,10 @@ window.saveProfile = async ev => {
   const teleconsult = [];
   if (document.querySelector('input[name="teleVideo"]')?.checked) teleconsult.push("video");
   if (document.querySelector('input[name="telePhone"]')?.checked) teleconsult.push("phone");
-  try { await patch("/api/doctor/profile",{phone:f.get("phone"),whatsapp:f.get("whatsapp"),hours:f.get("hours"),address:f.get("address"),bio:f.get("bio"),qualifications:f.get("qualifications"),languages:String(f.get("languages")).split(/[,،]/).map(x=>x.trim()).filter(Boolean),services,insurance,teleconsult}); toast("تم حفظ بيانات العيادة ✓"); openDashboard(); loadDoctors(); }
+  const fee = parseInt(f.get("fee"),10);
+  const slots = String(f.get("slots")||"").split(/[,،]/).map(x=>x.trim()).filter(Boolean);
+  const workdays = [...document.querySelectorAll('input[name="wd"]:checked')].map(x=>parseInt(x.value,10));
+  try { await patch("/api/doctor/profile",{phone:f.get("phone"),whatsapp:f.get("whatsapp"),hours:f.get("hours"),address:f.get("address"),bio:f.get("bio"),qualifications:f.get("qualifications"),languages:String(f.get("languages")).split(/[,،]/).map(x=>x.trim()).filter(Boolean),services,insurance,teleconsult,fee:isNaN(fee)?undefined:fee,slots,workdays}); toast("تم حفظ بيانات العيادة والجدول ✓"); openDashboard(); loadDoctors(); }
   catch(e){ toast(e.message); }
 };
 window.dashLabSample = async (ref, sampleStatus) => {
@@ -911,46 +927,292 @@ window.savePharmProfile = async ev => {
   try { await patch("/api/pharmacy/profile",{phone:f.get("phone"),whatsapp:f.get("whatsapp"),hours:f.get("hours"),address:f.get("address"),delivery:!!document.querySelector('input[name="pharmDelivery"]')?.checked,deliveryFee:f.get("deliveryFee"),services}); toast("تم حفظ بيانات الصيدلية ✓"); openDashboard(); loadPharmacies(); }
   catch(e){ toast(e.message); }
 };
+// ---- Phase I: clinic (doctor) dashboard -----------------------------------
+const DOCS = { scope: "today", q: "", status: "", page: 1, timer: null, resched: { ref: "", date: "", slot: "" } };
+function clinicRow(a) {
+  const pay = a.payment_status === "paid_online" ? "مدفوع إلكترونياً ✓" : a.payment_status === "paid_at_clinic" ? "مدفوع في العيادة ✓" : "غير مدفوع بعد";
+  let acts = "";
+  if (a.status === "pending") acts += `<button type="button" class="btn btn-sm" onclick="dashStatus('${esc(a.ref)}','confirmed')">تأكيد الحجز</button>`;
+  if (a.status === "confirmed") acts += `<select id="pay-${esc(a.ref)}" style="border:1.5px solid var(--line);border-radius:10px;padding:7px;font-family:inherit"><option value="">الدفع: لم يُسجَّل بعد</option><option value="paid_at_clinic">دفع في العيادة</option><option value="paid_online">دفع إلكترونياً مسبقاً</option></select><button type="button" class="btn btn-sm" onclick="docComplete('${esc(a.ref)}')">إتمام الزيارة</button>`;
+  if (a.status === "pending" || a.status === "confirmed") {
+    acts += `<button type="button" class="btn btn-sm btn-sec" onclick="docRemind('${esc(a.ref)}')">🔔 تذكير فوري</button><button type="button" class="btn btn-sm btn-sec" onclick="openDocReschedule('${esc(a.ref)}')">🗓️ تعديل الموعد</button><button type="button" class="btn btn-sm btn-sec" onclick="dashStatus('${esc(a.ref)}','no_show')">لم يحضر</button><button type="button" class="btn btn-sm btn-danger" onclick="dashStatus('${esc(a.ref)}','cancelled')">إلغاء</button>`;
+  }
+  acts += `<button type="button" class="btn btn-sm btn-sec" onclick="openThread('${esc(a.ref)}','${esc(a.phone || "")}')">💬 الرسائل والمستندات</button>`;
+  return `<div class="appt"><div class="row"><b>${esc(a.ref)}</b> <span>${esc(a.patient_name || "")} (${esc(a.phone || "")})</span> <span class="status st-${esc(a.status)}">${STATUS_AR[a.status] || esc(a.status)}</span></div>
+  <div class="meta">${esc(a.date)} • ${esc(a.slot)} • ${TELE_AR(a.consultation_type || "clinic")} • ${pay}${a.service_name ? ` • خدمة: ${esc(a.service_name)}` : ""}${a.notes ? ` • «${esc(a.notes)}»` : ""}</div>
+  <div class="acts">${acts}</div></div>`;
+}
+async function loadClinicList() {
+  const box = $("#clinicList"); if (!box) return;
+  document.querySelectorAll(".clinic-tab").forEach(t => t.classList.toggle("sel", t.dataset.scope === DOCS.scope));
+  const params = new URLSearchParams({ scope: DOCS.scope, q: DOCS.q, status: DOCS.status, page: String(DOCS.page), limit: "50" });
+  let data;
+  try { data = await api("/api/doctor/appointments?" + params.toString()); }
+  catch (e) { box.innerHTML = `<p class="sub">${esc(e.message)}</p>`; return; }
+  box.innerHTML = data.appointments.length ? data.appointments.map(clinicRow).join("") : '<p class="sub">لا حجوزات في هذا العرض. جرّب نطاقاً أو بحثاً آخر.</p>';
+  const pg = $("#clinicPager");
+  if (pg) pg.innerHTML = data.pages > 1 ? `<div style="display:flex;gap:8px;align-items:center;margin-top:10px"><button type="button" class="btn btn-sm btn-sec" ${DOCS.page <= 1 ? "disabled" : ""} onclick="docPage(-1)">السابق</button><span class="meta">صفحة ${data.page} من ${data.pages} — الإجمالي ${data.total}</span><button type="button" class="btn btn-sm btn-sec" ${DOCS.page >= data.pages ? "disabled" : ""} onclick="docPage(1)">التالي</button></div>` : "";
+}
+window.docSetScope = async s => { DOCS.scope = s; DOCS.page = 1; await loadClinicList(); };
+window.docPage = async d => { DOCS.page = Math.max(1, DOCS.page + d); await loadClinicList(); };
+window.docSearch = async () => { DOCS.q = ($("#clinicQ") ? $("#clinicQ").value.trim() : ""); DOCS.page = 1; await loadClinicList(); };
+window.docStatusFilter = async v => { DOCS.status = v; DOCS.page = 1; await loadClinicList(); };
+async function loadClinicStats() {
+  const box = $("#clinicStats"); if (!box) return;
+  try {
+    const s = (await api("/api/doctor/summary")).summary;
+    const card = (v, l) => `<div class="stat-card"><b>${v}</b><span>${l}</span></div>`;
+    box.innerHTML = card(s.todayPending, "بانتظار تأكيد اليوم") + card(s.todayTotal, "حجوزات اليوم") + card(s.upcoming, "قادمة (معلّقة + مؤكدة)") + card(s.unreadMessages, "رسائل غير مقروءة") + card(s.waitlistWaiting, "في قائمة الانتظار") + card(fmt(s.revenueToday), "إيراد اليوم");
+  } catch (e) { box.innerHTML = ""; }
+}
+async function refreshClinic() { await Promise.all([loadClinicList(), loadClinicStats()]); refreshDashBadge(); }
+async function refreshDashBadge() {
+  const dash = $("#dashBtn");
+  if (!me || me.role !== "doctor" || !dash) return;
+  try {
+    const s = (await api("/api/doctor/summary")).summary;
+    const n = (s.todayPending || 0) + (s.unreadMessages || 0) + (s.waitlistWaiting || 0);
+    dash.innerHTML = n ? `لوحتي <span class="badge">${n}</span>` : "لوحتي";
+  } catch (e) {}
+}
+window.docComplete = ref => {
+  const sel = document.getElementById("pay-" + ref);
+  const v = sel ? sel.value : "";
+  dashStatus(ref, "completed", v ? { paymentStatus: v, paymentMethod: v === "paid_at_clinic" ? "cash" : "online" } : {});
+};
+window.docRemind = async ref => {
+  try { await post("/api/doctor/remind/" + encodeURIComponent(ref), {}); toast("أُرسل تذكير فوري للمريض ✓"); }
+  catch (e) { toast(e.message); }
+};
+window.openDocReschedule = async ref => {
+  DOCS.resched = { ref, date: "", slot: "" };
+  const today = new Date().toISOString().slice(0, 10);
+  openModal(`<h2>🗓️ تعديل الموعد <span class="meta">${esc(ref)}</span></h2><div class="sub">اختر التاريخ والوقت الجديد — سيصل المريض إشعار فوراً ويبقى الرقم المرجعي نفسه (${esc(ref)}).</div>
+  <label class="f">التاريخ الجديد</label><input type="date" id="drDate" min="${today}" style="border:1.5px solid var(--line);border-radius:12px;padding:11px;width:100%">
+  <div id="drSlots" class="slots" style="margin-top:12px"><span class="meta">اختر تاريخاً لعرض الأوقات المتاحة…</span></div>
+  <div class="err" id="drErr"></div>
+  <div style="display:flex;gap:8px;margin-top:14px"><button type="button" class="btn" onclick="confirmDocReschedule()">تأكيد التعديل</button><button type="button" class="btn btn-sec" onclick="closeModal()">إلغاء</button></div>`);
+  const di = $("#drDate");
+  if (di) di.onchange = () => docReschedLoad();
+};
+async function docReschedLoad() {
+  const di = $("#drDate"), box = $("#drSlots");
+  if (!di || !box) return;
+  const date = di.value;
+  if (!date) { box.innerHTML = '<span class="meta">اختر تاريخاً لعرض الأوقات المتاحة…</span>'; return; }
+  try {
+    const av = await api("/api/doctors/" + me.doctorId + "/availability?days=14");
+    const day = (av.days || []).find(d => d.date === date);
+    if (!day) { box.innerHTML = '<span class="meta">العيادة مغلقة أو في إجازة في هذا اليوم — اختر يوماً آخر</span>'; return; }
+    DOCS.resched.date = date; DOCS.resched.slot = "";
+    box.innerHTML = day.slots.map(s => `<button type="button" class="slot" ${s.available ? "" : "disabled"} onclick="DOCS.resched.slot='${esc(s.time)}';document.querySelectorAll('#drSlots .slot').forEach(x=>x.classList.remove('sel'));this.classList.add('sel')">${esc(s.time)}</button>`).join("") || '<span class="meta">لا أوقات في هذا اليوم</span>';
+  } catch (e) { box.innerHTML = `<span class="meta">${esc(e.message)}</span>`; }
+}
+window.confirmDocReschedule = async () => {
+  const err = $("#drErr");
+  const show = m => { if (err) { err.textContent = m; err.style.display = "block"; } };
+  const r = DOCS.resched;
+  if (!r.date || !r.slot) return show("اختر التاريخ والوقت الجديد أولاً");
+  try {
+    await patch("/api/appointments/" + encodeURIComponent(r.ref) + "/reschedule", { date: r.date, slot: r.slot });
+    toast("✓ تم تعديل الموعد — وصل المريض إشعار");
+    closeModal(); refreshClinic();
+  } catch (e) { show(e.message); }
+};
+window.loadFinance = async range => {
+  const box = $("#finBox"); if (!box) return;
+  try {
+    const d = await api("/api/doctor/finance?range=" + encodeURIComponent(range));
+    const chips = Object.entries(d.byStatus || {}).map(([k, v]) => `<span class="status st-${esc(k)}">${STATUS_AR[k] || esc(k)}: ${v}</span>`).join(" ");
+    box.innerHTML = `<div class="stat-grid">
+      <div class="stat-card"><b>${fmt(d.gross)}</b><span>المقبوض فعلياً</span></div>
+      <div class="stat-card"><b>${d.paidCount}</b><span>حجز مدفوع</span></div>
+      <div class="stat-card"><b>${d.total}</b><span>إجمالي الحجوزات</span></div>
+    </div><div style="display:flex;gap:6px;flex-wrap:wrap">${chips}</div>
+    <p class="meta" style="margin-top:8px">النطاق: ${esc(d.range)}${d.from ? ` • من ${esc(d.from)} إلى ${esc(d.to || "")}` : " • كل الفترة"}</p>`;
+  } catch (e) { box.innerHTML = `<p class="sub">${esc(e.message)}</p>`; }
+};
+window.loadDocWaitlist = async () => {
+  const box = $("#wlBox"); if (!box) return;
+  try {
+    const d = await api("/api/doctor/waitlist");
+    box.innerHTML = d.entries.length ? d.entries.map(w => `<div class="appt"><div class="row"><b>${esc(w.patient_name || w.name || "مريض")}</b> <span dir="ltr">${esc(w.phone || "")}</span> <span class="status st-pending">بانتظار فتح وقت</span></div><div class="meta">اليوم المطلوب: ${esc(w.date || "—")} • ${w.slot ? esc(w.slot) : "أي وقت"} • أُضيف: ${esc(w.created_at || "")}</div></div>`).join("") : '<p class="sub">قائمة الانتظار فارغة — عندما يفتح وقت يُشعَر المنتظرون تلقائياً.</p>';
+  } catch (e) { box.innerHTML = `<p class="sub">${esc(e.message)}</p>`; }
+};
+window.searchDocPatients = async () => {
+  const box = $("#patResults"), file = $("#patFile");
+  if (!box) return;
+  if (file) file.innerHTML = "";
+  const q = $("#patQ") ? $("#patQ").value.trim() : "";
+  try {
+    const d = await api("/api/doctor/patients?q=" + encodeURIComponent(q));
+    box.innerHTML = d.patients.length ? d.patients.map(p => `<div class="appt"><div class="row"><b>${esc(p.patient_name || "")}</b> <span dir="ltr">${esc(p.phone)}</span></div><div class="meta">الزيارات المسجلة لديك: ${p.visits} • آخر ظهور: ${esc(p.last_date || "—")}</div><div class="acts"><button type="button" class="btn btn-sm btn-sec" onclick="openDocPatient('${esc(p.phone)}')">فتح الملف</button></div></div>`).join("") : '<p class="sub">لا مرضى مطابقين لدى عيادتك.</p>';
+  } catch (e) { box.innerHTML = `<p class="sub">${esc(e.message)}</p>`; }
+};
+window.openDocPatient = async phone => {
+  const file = $("#patFile"); if (!file) return;
+  try {
+    const d = await api("/api/doctor/patients/" + encodeURIComponent(phone));
+    const c = d.counts;
+    file.innerHTML = `<h3 style="margin:14px 0 6px">🗂️ ملف المريض <span dir="ltr">${esc(phone)}</span></h3>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px"><span class="status st-completed">الإجمالي: ${c.total}</span><span class="status st-completed">مكتملة: ${c.completed}</span><span class="status st-pending">قادمة: ${c.upcoming}</span><span class="status st-no_show">عدم حضور: ${c.no_show}</span><span class="status st-cancelled">ملغاة: ${c.cancelled}</span>${d.lastVisit ? `<span class="status st-confirmed">آخر زيارة مكتملة: ${esc(d.lastVisit)}</span>` : ""}</div>`
+    + (d.appointments.length ? d.appointments.map(a => apptRow(a, false)).join("") : '<p class="sub">لا حجوزات.</p>');
+  } catch (e) { file.innerHTML = `<p class="sub">${esc(e.message)}</p>`; }
+};
+window.loadDocReviews = async () => {
+  const box = $("#revBox"); if (!box) return;
+  try {
+    const d = await api("/api/doctors/" + me.doctorId + "/reviews");
+    const list = d.reviews || [];
+    box.innerHTML = list.length ? list.map(r => `<div class="appt"><div class="row"><b>${stars(r.rating)}</b> <span>${esc(r.patient_name || "")}</span> <span class="meta">${esc(r.created_at || "")}</span></div>
+    <div class="meta">«${esc(r.comment || "")}»</div>
+    ${r.doctor_reply ? `<div class="meta" style="background:#eef6ee;border-radius:10px;padding:8px;margin-top:6px">🩺 ردّ عيادتك: ${esc(r.doctor_reply)}</div>` : `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><input id="reply-${r.id}" placeholder="اكتب رداً مهنياً على هذا التقييم…" style="flex:2;min-width:180px;border:1.5px solid var(--line);border-radius:12px;padding:10px"><button type="button" class="btn btn-sm" onclick="submitDocReply(${r.id})">نشر الرد</button></div>`}</div>`).join("") : '<p class="sub">لا تقييمات من مرضاك بعد.</p>';
+  } catch (e) { box.innerHTML = `<p class="sub">${esc(e.message)}</p>`; }
+};
+window.submitDocReply = async rid => {
+  const ta = document.getElementById("reply-" + rid);
+  const reply = ta ? ta.value.trim() : "";
+  if (reply.length < 2) return toast("اكتب رداً من حرفين على الأقل");
+  try { await patch("/api/doctors/" + me.doctorId + "/reviews/" + rid + "/reply", { reply }); toast("تم نشر ردّك ✓ سيظهر في صفحتك العامة"); loadDocReviews(); }
+  catch (e) { toast(e.message); }
+};
+window.uploadDocPhoto = ev => {
+  const f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  const rd = new FileReader();
+  rd.onload = async () => {
+    try {
+      const url = String(rd.result || "");
+      const mime = (url.split(";")[0].split(":")[1] || f.type || "image/png");
+      await post("/api/doctor/photo", { mime, dataBase64: url.split(",")[1] || "" });
+      toast("تم تحديث صورتك ✓ تظهر الآن في صفحتك العامة");
+      openDashboard(); loadDoctors();
+    } catch (e) { toast(e.message); }
+  };
+  rd.readAsDataURL(f);
+};
+window.deleteDocPhoto = async () => {
+  try { await del("/api/doctor/photo"); toast("تم حذف الصورة"); openDashboard(); loadDoctors(); }
+  catch (e) { toast(e.message); }
+};
+window.copyDoctorLink = async () => {
+  const url = location.origin + "/doctor/" + me.doctorId;
+  try { await navigator.clipboard.writeText(url); toast("تم نسخ رابط حجزك ✓ شاركه مع مرضاك"); }
+  catch (e) { prompt("انسخ رابط حجزك وشاركه مع مرضاك:", url); }
+};
+window.printToday = async () => {
+  try {
+    const data = await api("/api/doctor/appointments?scope=today&limit=200");
+    const rows = data.appointments.map(a => `<tr><td>${esc(a.slot)}</td><td>${esc(a.patient_name || "")}</td><td>${esc(a.phone || "")}</td><td>${STATUS_AR[a.status] || esc(a.status)}</td><td>${esc(a.ref)}</td><td>${a.payment_status === "paid_at_clinic" ? "دفع في العيادة" : a.payment_status === "paid_online" ? "دفع إلكتروني" : "—"}</td></tr>`).join("");
+    const pa = $("#printArea");
+    const today = new Date().toISOString().slice(0, 10);
+    pa.innerHTML = `<h2>🩺 جدول حجوزات اليوم — ${esc(me.name || "عيادتي")}</h2><p>التاريخ: ${today} • عدد الحجوزات: ${data.total}</p><table class="print-table"><thead><tr><th>الوقت</th><th>المريض</th><th>الجوال</th><th>الحالة</th><th>المرجع</th><th>الدفع</th></tr></thead><tbody>${rows || '<tr><td colspan="6">لا حجوزات اليوم</td></tr>'}</tbody></table>`;
+    pa.hidden = false;
+    const done = () => { pa.hidden = true; pa.innerHTML = ""; };
+    window.addEventListener("afterprint", done, { once: true });
+    setTimeout(done, 60000);
+    window.print();
+  } catch (e) { toast(e.message); }
+};
 window.openDashboard = async () => {
   if (!me || !["doctor","admin","lab","pharmacy"].includes(me.role)) { toast("هذه اللوحة للأطباء والمختبرات والصيدليات والإدارة — سجل الدخول أولاً"); openAuth(); return; }
   if (me.role==="admin") { openAdmin(); return; }
   openModal('<p class="sub"><span class="spin"></span> جارٍ تحميل لوحتك…</p>', true);
   try {
     if (me.role==="doctor") {
-      const [data, docRes] = await Promise.all([api("/api/doctor/appointments"), api("/api/doctors/" + me.doctorId)]);
+      const docRes = await api("/api/doctors/" + me.doctorId);
       const doc = docRes.doctor;
-      const list = data.appointments.length ? data.appointments.map(a=>apptRow(a,true)).join("") : '<p class="sub">لا حجوزات قادمة بعد. شارك رابطك مع مرضاك.</p>';
+      DOCS.scope = "today"; DOCS.q = ""; DOCS.status = ""; DOCS.page = 1;
       const holChips = (doc.holidays||[]).length ? doc.holidays.map(h=>`<button type="button" class="chip" onclick="removeHoliday('${esc(h)}')" title="انقر للإزالة">🏖️ ${esc(h)} ✕</button>`).join(" ") : '<span class="meta">لا إجازات مجدولة</span>';
       const blkChips = (doc.blocked_slots||[]).length ? doc.blocked_slots.map(b=>`<button type="button" class="chip" onclick="removeBlocked('${esc(b.date)}','${esc(b.slot)}')" title="انقر للإزالة">⛔ ${esc(b.date)} • ${esc(b.slot)} ✕</button>`).join(" ") : '<span class="meta">لا أوقات محظورة</span>';
-      openModal(`<h2>🩺 لوحة العيادة</h2><div class="sub">حجوزاتك القادمة — أكّد الحجز ليصل المريض إشعاراً. الحالة «بانتظار التأكيد» تعني أن المريض حجز ولم تؤكد بعد.</div>${list}
-      <h3 style="margin:20px 0 8px">🏖️ إجازاتي (انقر على تاريخ لإزالته)</h3>
-      <div class="chips" style="margin-bottom:10px">${holChips}</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap"><input type="date" id="holDate" style="flex:1;min-width:150px;border:1.5px solid var(--line);border-radius:12px;padding:11px"><button type="button" class="btn btn-sm" onclick="addHoliday()">إضافة إجازة</button></div>
-      <h3 style="margin:20px 0 8px">⛔ حظر أوقات محددة</h3>
-      <div class="chips" style="margin-bottom:10px">${blkChips}</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap"><input type="date" id="blkDate" style="flex:1;min-width:140px;border:1.5px solid var(--line);border-radius:12px;padding:11px">
-      <select id="blkSlot" style="flex:1;min-width:120px;border:1.5px solid var(--line);border-radius:12px;padding:11px">${(doc.slots||[]).map(s=>`<option>${esc(s)}</option>`).join("")}</select>
-      <button type="button" class="btn btn-sm" onclick="addBlocked()">حظر الوقت</button></div>
-      <h3 style="margin:20px 0 8px">⚙️ بيانات عيادتي العامة</h3>
-      <form onsubmit="saveProfile(event)"><div class="form2">
-        <div><label class="f">جوال العيادة</label><input name="phone" inputmode="tel" value="${esc(doc.phone||"")}"></div>
-        <div><label class="f">واتساب العيادة</label><input name="whatsapp" inputmode="tel" value="${esc(doc.whatsapp||"")}"></div>
-        <div><label class="f">ساعات الدوام</label><input name="hours" value="${esc(doc.hours||"")}"></div>
-        <div><label class="f">اللغات (افصل بفاصلة)</label><input name="languages" value="${esc((doc.languages||[]).join("، "))}"></div>
-        <div class="full"><label class="f">العنوان التفصيلي (مع علامة مميزة قريبة)</label><input name="address" value="${esc(doc.address||"")}"></div>
-        <div class="full"><label class="f">نبذة عن العيادة/التخصص</label><textarea name="bio" rows="2">${esc(doc.bio||"")}</textarea></div>
-        <div class="full"><label class="f">المؤهلات والخبرات</label><input name="qualifications" value="${esc(doc.qualifications||"")}"></div>
-        <div class="full"><label class="f">خدماتي وأسعارها ومددها</label><div id="svcList">${(doc.services||[]).map(s=>svcRow(s)).join("")}</div>
-        <button type="button" class="btn btn-sm btn-sec" onclick="addSvcRow()">+ إضافة خدمة</button></div>
-        <div class="full" style="display:flex;gap:18px;flex-wrap:wrap">
-          <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="insPrivate" ${(doc.insurance||[]).includes("خاص")?"checked":""}> 🛡️ أقبل التأمين الخاص</label>
-          <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="insGov" ${(doc.insurance||[]).includes("حكومي")?"checked":""}> أقبل التأمين الحكومي</label>
-        </div>
-        <div class="full" style="display:flex;gap:18px;flex-wrap:wrap">
-          <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="teleVideo" ${(doc.teleconsult||[]).includes("video")?"checked":""}> 📹 استشارات فيديو عن بُعد</label>
-          <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="telePhone" ${(doc.teleconsult||[]).includes("phone")?"checked":""}> 📞 استشارات هاتفية</label>
-        </div>
-      </div><button class="btn btn-sm" type="submit" style="margin-top:12px">حفظ البيانات</button></form>`, true);
+      const WD_LABELS = {6:"السبت",0:"الأحد",1:"الاثنين",2:"الثلاثاء",3:"الأربعاء",4:"الخميس",5:"الجمعة"};
+      const wdChecks = [6,0,1,2,3,4,5].map(d=>`<label style="display:flex;gap:6px;align-items:center;font-weight:700"><input type="checkbox" name="wd" value="${d}" ${(doc.workdays||[]).includes(d)?"checked":""}> ${WD_LABELS[d]}</label>`).join("");
+      const avatar = doc.photo ? `<img class="doc-photo" src="${esc(doc.photo)}" alt="صورة الطبيب">` : `<div class="avatar" style="width:64px;height:64px;font-size:22px">${esc(initials(doc.name))}</div>`;
+      openModal(`<h2>🩺 لوحة عيادة ${esc(doc.name)}</h2>
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">${avatar}
+        <div style="flex:1;min-width:180px"><div class="spec">${esc(doc.spec)} • 📍 ${esc(doc.area)}</div><div class="meta">${esc(doc.clinic||"")}</div></div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button type="button" class="btn btn-sm" onclick="copyDoctorLink()">🔗 نسخ رابط الحجز لمرضاي</button>
+        <a class="btn btn-sm btn-sec" href="/doctor/${doc.id}" target="_blank" rel="noopener">👁️ معاينة صفحتي العامة</a>
+        <button type="button" class="btn btn-sm btn-sec" onclick="printToday()">🖨️ طباعة جدول اليوم</button>
+      </div>
+      <div id="clinicStats" class="stat-grid"></div>
+      <div class="clinic-tabs">
+        <button type="button" class="clinic-tab sel" data-scope="today" onclick="docSetScope('today')">📅 اليوم</button>
+        <button type="button" class="clinic-tab" data-scope="upcoming" onclick="docSetScope('upcoming')">القادمة</button>
+        <button type="button" class="clinic-tab" data-scope="history" onclick="docSetScope('history')">السجل</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <input id="clinicQ" placeholder="ابحث برقم جوال المريض أو اسمه أو المرجع…" style="flex:2;min-width:180px;border:1.5px solid var(--line);border-radius:12px;padding:11px" onkeydown="if(event.key==='Enter')docSearch()">
+        <button type="button" class="btn btn-sm" onclick="docSearch()">بحث</button>
+        <select id="clinicStatus" onchange="docStatusFilter(this.value)" style="flex:1;min-width:150px;border:1.5px solid var(--line);border-radius:12px;padding:11px">
+          <option value="">كل الحالات</option>
+          ${Object.entries(STATUS_AR).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join("")}
+        </select>
+      </div>
+      <div id="clinicList"><p class="sub"><span class="spin"></span> جارٍ تحميل حجوزاتك…</p></div>
+      <div id="clinicPager"></div>
+      <details style="margin-top:16px" ontoggle="if(this.open&&!this.dataset.loaded){this.dataset.loaded=1;loadFinance('month')}">
+        <summary style="font-weight:800;cursor:pointer">💰 مالية العيادة</summary>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+          <button type="button" class="btn btn-sm btn-sec" onclick="loadFinance('today')">اليوم</button>
+          <button type="button" class="btn btn-sm btn-sec" onclick="loadFinance('week')">آخر ٧ أيام</button>
+          <button type="button" class="btn btn-sm btn-sec" onclick="loadFinance('month')">آخر ٣٠ يوماً</button>
+          <button type="button" class="btn btn-sm btn-sec" onclick="loadFinance('all')">الكل</button>
+        </div><div id="finBox"><p class="sub">جارٍ التحميل…</p></div>
+      </details>
+      <details style="margin-top:10px" ontoggle="if(this.open&&!this.dataset.loaded){this.dataset.loaded=1;loadDocWaitlist()}">
+        <summary style="font-weight:800;cursor:pointer">🔔 قائمة الانتظار لدى عيادتي</summary><div id="wlBox" style="margin-top:10px"><p class="sub">جارٍ التحميل…</p></div>
+      </details>
+      <details style="margin-top:10px" ontoggle="if(this.open&&!this.dataset.loaded){this.dataset.loaded=1;searchDocPatients()}">
+        <summary style="font-weight:800;cursor:pointer">🗂️ ملفات مرضاي (بحث برقم الجوال)</summary>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"><input id="patQ" placeholder="رقم جوال المريض أو اسمه" style="flex:2;min-width:160px;border:1.5px solid var(--line);border-radius:12px;padding:11px" onkeydown="if(event.key==='Enter')searchDocPatients()"><button type="button" class="btn btn-sm" onclick="searchDocPatients()">بحث</button></div>
+        <div id="patResults"></div><div id="patFile"></div>
+      </details>
+      <details style="margin-top:10px" ontoggle="if(this.open&&!this.dataset.loaded){this.dataset.loaded=1;loadDocReviews()}">
+        <summary style="font-weight:800;cursor:pointer">⭐ تقييمات مرضاي والرد عليها</summary><div id="revBox" style="margin-top:10px"><p class="sub">جارٍ التحميل…</p></div>
+      </details>
+      <details style="margin-top:14px">
+        <summary style="font-weight:800;cursor:pointer">⚙️ إعدادات العيادة والإجازات والجدول</summary>
+        <div style="margin:12px 0"><b>📸 صورة الطبيب/العيادة</b><div class="meta">تظهر في صفحتك العامة وبطاقة الطبيب. PNG أو JPG حتى 2MB.</div>
+        ${doc.photo?`<div style="margin:8px 0"><img class="doc-photo" src="${esc(doc.photo)}" alt="صورة الطبيب"></div>`:""}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input type="file" id="docPhotoFile" accept="image/png,image/jpeg" onchange="uploadDocPhoto(event)">${doc.photo?`<button type="button" class="btn btn-sm btn-danger" onclick="deleteDocPhoto()">حذف الصورة</button>`:""}</div></div>
+        <h3 style="margin:16px 0 8px">🏖️ إجازاتي (انقر على تاريخ لإزالته)</h3>
+        <div class="chips" style="margin-bottom:10px">${holChips}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><input type="date" id="holDate" style="flex:1;min-width:150px;border:1.5px solid var(--line);border-radius:12px;padding:11px"><button type="button" class="btn btn-sm" onclick="addHoliday()">إضافة إجازة</button></div>
+        <h3 style="margin:20px 0 8px">⛔ حظر أوقات محددة</h3>
+        <div class="chips" style="margin-bottom:10px">${blkChips}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><input type="date" id="blkDate" style="flex:1;min-width:140px;border:1.5px solid var(--line);border-radius:12px;padding:11px">
+        <select id="blkSlot" style="flex:1;min-width:120px;border:1.5px solid var(--line);border-radius:12px;padding:11px">${(doc.slots||[]).map(s=>`<option>${esc(s)}</option>`).join("")}</select>
+        <button type="button" class="btn btn-sm" onclick="addBlocked()">حظر الوقت</button></div>
+        <h3 style="margin:20px 0 8px">⚙️ بيانات عيادتي العامة وجدولي</h3>
+        <form onsubmit="saveProfile(event)"><div class="form2">
+          <div><label class="f">جوال العيادة</label><input name="phone" inputmode="tel" value="${esc(doc.phone||"")}"></div>
+          <div><label class="f">واتساب العيادة</label><input name="whatsapp" inputmode="tel" value="${esc(doc.whatsapp||"")}"></div>
+          <div><label class="f">سعر الكشفية الأساسي (ر.ي)</label><input name="fee" type="number" min="0" value="${doc.fee||0}"></div>
+          <div><label class="f">ساعات الدوام</label><input name="hours" value="${esc(doc.hours||"")}"></div>
+          <div><label class="f">اللغات (افصل بفاصلة)</label><input name="languages" value="${esc((doc.languages||[]).join("، "))}"></div>
+          <div class="full"><label class="f">أوقات العيادة اليومية (افصل بفاصلة — مثال: 09:00 ص، 10:00 ص، 05:00 م)</label><input name="slots" value="${esc((doc.slots||[]).join("، "))}"></div>
+          <div class="full"><label class="f">أيام الدوام</label><div style="display:flex;gap:14px;flex-wrap:wrap">${wdChecks}</div></div>
+          <div class="full"><label class="f">العنوان التفصيلي (مع علامة مميزة قريبة)</label><input name="address" value="${esc(doc.address||"")}"></div>
+          <div class="full"><label class="f">نبذة عن العيادة/التخصص</label><textarea name="bio" rows="2">${esc(doc.bio||"")}</textarea></div>
+          <div class="full"><label class="f">المؤهلات والخبرات</label><input name="qualifications" value="${esc(doc.qualifications||"")}"></div>
+          <div class="full"><label class="f">خدماتي وأسعارها ومددها</label><div id="svcList">${(doc.services||[]).map(s=>svcRow(s)).join("")}</div>
+          <button type="button" class="btn btn-sm btn-sec" onclick="addSvcRow()">+ إضافة خدمة</button></div>
+          <div class="full" style="display:flex;gap:18px;flex-wrap:wrap">
+            <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="insPrivate" ${(doc.insurance||[]).includes("خاص")?"checked":""}> 🛡️ أقبل التأمين الخاص</label>
+            <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="insGov" ${(doc.insurance||[]).includes("حكومي")?"checked":""}> أقبل التأمين الحكومي</label>
+          </div>
+          <div class="full" style="display:flex;gap:18px;flex-wrap:wrap">
+            <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="teleVideo" ${(doc.teleconsult||[]).includes("video")?"checked":""}> 📹 استشارات فيديو عن بُعد</label>
+            <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="telePhone" ${(doc.teleconsult||[]).includes("phone")?"checked":""}> 📞 استشارات هاتفية</label>
+          </div>
+        </div><button class="btn btn-sm" type="submit" style="margin-top:12px">حفظ البيانات والجدول</button></form>
+      </details>`, true);
+      loadClinicStats(); loadClinicList();
+      if (DOCS.timer) clearInterval(DOCS.timer);
+      DOCS.timer = setInterval(() => { const list=$("#clinicList"); if(!list || !$("#overlay").classList.contains("open")) return; const ae=document.activeElement; if(ae && $("#modalBody").contains(ae) && ["INPUT","TEXTAREA","SELECT"].includes(ae.tagName)) return; refreshClinic(); }, 45000);
     } else if (me.role==="lab") {
       const [ordersRes, labRes] = await Promise.all([api("/api/lab/orders"), api("/api/labs/" + me.labId)]);
       const lab = labRes.lab;

@@ -824,4 +824,114 @@ step("admin login + stats + slot validation + create doctor OK");
   step("broadcast + patient drill-down reject unauthenticated access");
 }
 
+// 17) Phase I: clinic dashboard — scoped agenda, summary/finance, no_show, remind, reschedule, unread, reply, photo, patients, self-schedule
+{
+  await login(doctor.phone);
+  r = await call("GET", "/api/doctor/summary");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok("todayTotal" in r.json.summary && "unreadMessages" in r.json.summary && "revenueToday" in r.json.summary);
+  const slotI = await pickFreeSlot(doctor.id);
+  cookie = "";
+  r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض عيادة", phone: "771234567", date: slotI.date, slot: slotI.slot });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const refI = r.json.appointment.ref;
+
+  await login(doctor.phone);
+  r = await call("GET", "/api/doctor/appointments?scope=upcoming&q=771234567");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.total >= 1 && "pages" in r.json && r.json.page === 1);
+  r = await call("GET", "/api/doctor/appointments?scope=history&limit=5");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("GET", "/api/doctor/appointments?scope=upcoming&status=no_show");
+  assert.equal(r.status, 200);
+  r = await call("GET", "/api/doctor/appointments?scope=bogus");
+  assert.equal(r.status, 400);
+  r = await call("GET", "/api/doctor/finance?range=all");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok("gross" in r.json && "byStatus" in r.json && "paidCount" in r.json);
+  r = await call("GET", "/api/doctor/finance?range=bogus");
+  assert.equal(r.status, 400);
+  r = await call("PATCH", `/api/appointments/${refI}/status`, { status: "completed" });
+  assert.equal(r.status, 409);
+  r = await call("POST", `/api/doctor/remind/${refI}`, {});
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", `/api/appointments/${refI}/status`, { status: "confirmed" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+
+  // patient message + unread tracking on the same booking
+  cookie = "";
+  r = await call("POST", `/api/appointments/${refI}/messages`, { phone: "771234567", body: "سؤال اختبار من المريض" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  await login(doctor.phone);
+  const unreadBefore = (await call("GET", "/api/doctor/summary")).json.summary.unreadMessages;
+  assert.ok(unreadBefore >= 1, "patient message must raise doctor unread count");
+  r = await call("GET", `/api/appointments/${refI}/thread?phone=771234567`);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const unreadAfter = (await call("GET", "/api/doctor/summary")).json.summary.unreadMessages;
+  assert.equal(unreadAfter, unreadBefore - 1);
+  step("clinic: unread tracking OK (increments on patient message, clears on doctor read)");
+
+  // doctor reschedule to another free slot, then no_show
+  const avR = await call("GET", `/api/doctors/${doctor.id}/availability?days=14`);
+  let target = null;
+  for (const d of avR.json.days) { const s = d.slots.find((x) => x.available && !(d.date === slotI.date && x.time === slotI.slot)); if (s) { target = { date: d.date, slot: s.time }; break; } }
+  assert.ok(target, "need an alternate slot for reschedule");
+  r = await call("PATCH", `/api/appointments/${refI}/reschedule`, { date: target.date, slot: target.slot });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", `/api/appointments/${refI}/status`, { status: "no_show" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.appointment.status, "no_show");
+  r = await call("POST", `/api/doctor/remind/${refI}`, {});
+  assert.equal(r.status, 409);
+  step("clinic: summary + scoped lists + finance OK, remind/reschedule/no_show OK");
+
+  // review + doctor reply on an earlier completed booking of the same patient+doctor (no extra booking needed)
+  r = await call("GET", "/api/doctor/patients/771234567");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  let ridI = null, revErr = "";
+  for (const cand of (r.json.appointments || []).filter((a) => a.status === "completed")) {
+    cookie = "";
+    const rr = await call("POST", `/api/doctors/${doctor.id}/reviews`, { patientName: "مريض اختبار", phone: "771234567", rating: 5, comment: "تعامل ممتاز", bookingRef: cand.ref });
+    if (rr.status === 201) { ridI = rr.json.review.id; break; }
+    revErr = JSON.stringify(rr.json);
+  }
+  assert.ok(ridI, "expected a reviewable completed booking: " + revErr);
+  await login(doctor.phone);
+  r = await call("PATCH", `/api/doctors/${doctor.id}/reviews/${ridI}/reply`, { reply: "شكراً لثقتكم الغالية" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  cookie = "";
+  r = await call("GET", `/api/doctors/${doctor.id}/reviews`);
+  assert.ok(r.json.reviews.some((x) => x.doctor_reply), "doctor reply must be public");
+
+  await login(doctor.phone);
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+  r = await call("POST", "/api/doctor/photo", { mime: "image/png", dataBase64: PNG });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.photo.startsWith("/photos/doctor-" + doctor.id + "-"));
+  const photoPath = r.json.photo;
+  cookie = "";
+  r = await call("GET", photoPath);
+  assert.equal(r.status, 200, "photo must be served");
+  await login(doctor.phone);
+  r = await call("DELETE", "/api/doctor/photo");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const docNow = (await call("GET", `/api/doctors/${doctor.id}`)).json.doctor;
+  r = await call("PATCH", "/api/doctor/profile", { fee: docNow.fee, slots: docNow.slots, workdays: docNow.workdays });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", "/api/doctor/profile", { slots: ["not-a-time"] });
+  assert.equal(r.status, 400);
+  r = await call("GET", "/api/doctor/patients?q=771234567");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.patients.length >= 1);
+  r = await call("GET", "/api/doctor/patients/771234567");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.counts.total >= 2 && r.json.counts.no_show >= 1);
+  r = await call("GET", "/api/doctor/patients/799999999");
+  assert.equal(r.status, 404);
+  r = await call("GET", "/api/doctor/waitlist");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(Array.isArray(r.json.entries));
+  step("clinic: review reply + photo + self-schedule + patient file + waitlist OK");
+}
+
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

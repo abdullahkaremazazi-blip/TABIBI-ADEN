@@ -283,6 +283,7 @@ async function notify(ref, kind, appt, doctor) {
     created: { patient: `تم استلام حجزك ${ref} لدى ${doctor.name} يوم ${dayLabel(appt.date)} الساعة ${appt.slot}. سنؤكد لك الموعد قريباً. — طبيبي عدن`, clinic: `حجز جديد ${ref}: ${appt.patient_name} (${appt.phone}) — ${dayLabel(appt.date)} ${appt.slot}.` },
     reminder: { patient: `تذكير: موعدك ${ref} لدى ${doctor.name} ${dayLabel(appt.date)} الساعة ${appt.slot}. فضلاً احضر قبل 15 دقيقة.`, clinic: `تذكير بموعد ${ref} غداً: ${appt.patient_name} الساعة ${appt.slot}.` },
     cancelled: { patient: `تم إلغاء حجزك ${ref} لدى ${doctor.name}. يمكنك الحجز مجدداً من طبيبي عدن.`, clinic: `أُلغي الحجز ${ref} (${appt.patient_name}) الخاصة بـ ${dayLabel(appt.date)} ${appt.slot}.` },
+    no_show: { patient: `حجزك ${ref} لدى ${doctor.name} ${dayLabel(appt.date)} ${appt.slot} لم تتمكن من الحضور — لم يُخصم منك شيء. يمكنك الحجز مجدداً من طبيبي عدن متى أردت. — طبيبي عدن`, clinic: `لم يحضر المريض حجز ${ref} (${appt.patient_name}) — ${dayLabel(appt.date)} ${appt.slot}.` },
     status: { patient: `تحديث حجزك ${ref}: أصبحت الحالة «${appt.status}». — طبيبي عدن`, clinic: `تحديث الحجز ${ref} الخاصة بـ ${appt.patient_name}: ${appt.status}.` },
     rescheduled: { patient: `تم تعديل موعد حجزك ${ref} لدى ${doctor.name} إلى ${dayLabel(appt.date)} الساعة ${appt.slot}. — طبيبي عدن`, clinic: `عُدّل الحجز ${ref} (${appt.patient_name}) إلى ${dayLabel(appt.date)} ${appt.slot}.` },
   };
@@ -334,6 +335,18 @@ async function retryNotifications() {
 }
 function runReminders() {
   try { store.clearExpiredHolds(); } catch {}
+  try {
+    const hours = Math.min(168, Math.max(1, parseInt(process.env.PENDING_CONFIRM_HOURS || "24", 10) || 24));
+    const stale = store.expireStalePending(hours);
+    for (const a of stale) {
+      store.setAppointmentStatus(a.ref, "cancelled");
+      const upd = store.getAppointmentByRef(a.ref);
+      const d = store.getDoctor(a.doctor_id);
+      if (d && upd) notify(a.ref, "cancelled", upd, d);
+      audit(null, "appointment.expire_pending", "appointment", a.ref, `unconfirmed >${hours}h`);
+    }
+    if (stale.length) console.log(`[pending-expire] cancelled ${stale.length} stale pending booking(s)`);
+  } catch (e) { console.error("[pending-expire]", e.message); }
   try {
     for (const a of store.dueReminders()) {
       const d = store.getDoctor(a.doctor_id);
@@ -622,7 +635,7 @@ async function api(req, res, seg) {
       const appt = store.getAppointmentByRef(cleanStr(seg[2], 20).toUpperCase());
       if (!appt) return fail(req, res, 404, "الحجز غير موجود");
       const to = cleanStr(body.status, 20);
-      const transitions = { pending: ["confirmed", "cancelled"], confirmed: ["completed", "cancelled"] };
+      const transitions = { pending: ["confirmed", "cancelled", "no_show"], confirmed: ["completed", "cancelled", "no_show"] };
       if (!(transitions[appt.status] || []).includes(to)) return fail(req, res, 409, `لا يمكن نقل الحجز من «${appt.status}» إلى «${to}»`);
       const phone = normalizePhone(body.phone || "");
       const isOwner = (user && user.phone === appt.phone) || (phone && phone === appt.phone);
@@ -639,7 +652,7 @@ async function api(req, res, seg) {
       if (body.paymentStatus) store.updateAppointmentPayment(appt.ref, body.paymentStatus, ["cash", "wallet", "card"].includes(body.paymentMethod) ? body.paymentMethod : undefined);
       const updated = store.getAppointmentByRef(appt.ref);
       const d = store.getDoctor(appt.doctor_id);
-      if (d) notify(appt.ref, to === "cancelled" ? "cancelled" : "status", updated, d);
+      if (d) notify(appt.ref, to === "cancelled" ? "cancelled" : to === "no_show" ? "no_show" : "status", updated, d);
       if (d && to === "cancelled") notifyWaitlist(d, appt.date, appt.slot);
       return sendJson(req, res, 200, { ok: true, appointment: enrichAppointment(updated) });
     }
@@ -659,7 +672,10 @@ async function api(req, res, seg) {
     if (rateLimited("lookup:" + ipOf(req), 20, 60 * 1000)) return fail(req, res, 429, "طلبات كثيرة، انتظر قليلاً");
     const appt = store.getAppointmentByRef(cleanStr(seg[2], 20).toUpperCase());
     if (!appt) return fail(req, res, 404, "الحجز غير موجود");
-    if (!canAccessThread(appt, q.get("phone"))) return fail(req, res, 403, "غير مصرّح بعرض هذه المحادثة");
+    const acc = threadAccess(appt, q.get("phone"));
+    if (!(acc.owner || acc.doctorOwn || acc.admin)) return fail(req, res, 403, "غير مصرّح بعرض هذه المحادثة");
+    if (acc.doctorOwn || acc.admin) store.markMessagesReadByDoctor(appt.ref);
+    else if (acc.owner) store.markMessagesReadByPatient(appt.ref);
     const docs = store.listDocuments(appt.ref).map(({ storage_key, ...rest }) => rest);
     return sendJson(req, res, 200, { ok: true, appointment: enrichAppointment(appt), messages: store.listMessages(appt.ref), documents: docs });
   }
@@ -1240,9 +1256,120 @@ async function api(req, res, seg) {
   if (seg[1] === "doctor" && seg[2] === "appointments" && method === "GET") {
     if (!needRole(["doctor", "admin"])) return;
     const doctorId = user.role === "admin" ? parseInt(q.get("doctorId") || "0", 10) || null : user.doctor_id;
+    const scoped = q.get("scope") !== null || q.get("q") !== null || q.get("status") !== null || q.get("page") !== null;
+    if (scoped) {
+      if (!doctorId) return fail(req, res, 400, "doctorId مطلوب");
+      const scope = cleanStr(q.get("scope") || "upcoming", 20);
+      if (!["today", "upcoming", "history"].includes(scope)) return fail(req, res, 400, "نطاق غير صالح");
+      const page = Math.max(1, parseInt(q.get("page") || "1", 10) || 1);
+      const limit = Math.min(200, Math.max(1, parseInt(q.get("limit") || "50", 10) || 50));
+      const { rows, total } = store.doctorAppointments({ doctorId, scope, search: cleanStr(q.get("q") || "", 60), status: cleanStr(q.get("status") || "", 20), limit, offset: (page - 1) * limit });
+      return sendJson(req, res, 200, { ok: true, appointments: rows.map(enrichAppointment), total, page, limit, pages: Math.max(1, Math.ceil(total / limit)) });
+    }
     const list = doctorId ? store.listAppointmentsByDoctor(doctorId) : store.listAllAppointments();
     return sendJson(req, res, 200, { ok: true, appointments: list.map(enrichAppointment) });
   }
+  if (seg[1] === "doctors" && seg[3] === "reviews" && seg[5] === "reply" && method === "PATCH") {
+    if (!needRole(["doctor", "admin"])) return;
+    const doctorId = parseInt(seg[2], 10);
+    const reply = cleanStr(body.reply, 500);
+    if (reply.length < 2) return fail(req, res, 400, "اكتب رداً من حرفين على الأقل");
+    if (user.role === "doctor" && user.doctor_id !== doctorId) return fail(req, res, 403, "لا يمكنك الرد على تقييمات طبيب آخر");
+    const row = store.setDoctorReviewReply(Number(seg[4]), doctorId, reply);
+    if (!row) return fail(req, res, 404, "التقييم غير موجود لدى هذا الطبيب");
+    audit(user, "review.reply", "review", `${doctorId}/${seg[4]}`, "");
+    return sendJson(req, res, 200, { ok: true, review: row });
+  }
+  // Phase I: clinic summary / finance / waitlist / patients / remind / photo
+  const resolveDoctorId = (param) => (user.role === "admin" ? parseInt(param || q.get("doctorId") || "0", 10) || null : user.doctor_id);
+
+  if (seg[1] === "doctor" && seg[2] === "summary" && method === "GET") {
+    if (!needRole(["doctor", "admin"])) return;
+    const doctorId = resolveDoctorId();
+    if (!doctorId) return fail(req, res, 400, "doctorId مطلوب");
+    return sendJson(req, res, 200, { ok: true, summary: store.doctorSummary(doctorId) });
+  }
+  if (seg[1] === "doctor" && seg[2] === "finance" && method === "GET") {
+    if (!needRole(["doctor", "admin"])) return;
+    const doctorId = resolveDoctorId();
+    if (!doctorId) return fail(req, res, 400, "doctorId مطلوب");
+    const range = cleanStr(q.get("range") || "month", 20);
+    const ranges = { today: [todayISO(0), todayISO(0)], week: [todayISO(-6), todayISO(0)], month: [todayISO(-29), todayISO(0)], all: ["", ""] };
+    if (!ranges[range]) return fail(req, res, 400, "نطاق غير صالح");
+    let [from, to] = ranges[range];
+    if (q.get("from") !== null || q.get("to") !== null) {
+      from = cleanStr(q.get("from") || "", 10); to = cleanStr(q.get("to") || "", 10);
+      if ((from && !parseISODate(from)) || (to && !parseISODate(to)) || (from && to && from > to)) return fail(req, res, 400, "نطاق التاريخ غير صالح (YYYY-MM-DD)");
+    }
+    const fin = store.doctorFinance(doctorId, from, to);
+    return sendJson(req, res, 200, { ok: true, range, from: from || null, to: to || null, ...fin });
+  }
+  if (seg[1] === "doctor" && seg[2] === "waitlist" && method === "GET") {
+    if (!needRole(["doctor", "admin"])) return;
+    const doctorId = resolveDoctorId();
+    if (!doctorId) return fail(req, res, 400, "doctorId مطلوب");
+    return sendJson(req, res, 200, { ok: true, entries: store.listWaitlistByDoctor(doctorId) });
+  }
+  if (seg[1] === "doctor" && seg[2] === "patients" && !seg[3] && method === "GET") {
+    if (!needRole(["doctor", "admin"])) return;
+    const doctorId = resolveDoctorId();
+    if (!doctorId) return fail(req, res, 400, "doctorId مطلوب");
+    return sendJson(req, res, 200, { ok: true, patients: store.searchDoctorPatients(doctorId, cleanStr(q.get("q") || "", 60)) });
+  }
+  if (seg[1] === "doctor" && seg[2] === "patients" && seg[3] && method === "GET") {
+    if (!needRole(["doctor", "admin"])) return;
+    const doctorId = resolveDoctorId();
+    if (!doctorId) return fail(req, res, 400, "doctorId مطلوب");
+    const phone = normalizePhone(seg[3]);
+    if (!phone) return fail(req, res, 400, "رقم جوال غير صحيح");
+    const appts = store.listAppointmentsByPhone(phone).filter((a) => a.doctor_id === doctorId);
+    if (!appts.length) return fail(req, res, 404, "لا زيارات لهذا المريض لدى عيادتك");
+    const counts = { total: appts.length, completed: 0, no_show: 0, cancelled: 0, upcoming: 0 };
+    const today = todayISO(0);
+    for (const a of appts) {
+      if (counts[a.status] !== undefined) counts[a.status]++;
+      if (["pending", "confirmed"].includes(a.status) && a.date >= today) counts.upcoming++;
+    }
+    const sorted = [...appts].sort((a2, b2) => String(b2.date).localeCompare(String(a2.date)) || String(b2.slot).localeCompare(String(a2.slot)));
+    return sendJson(req, res, 200, { ok: true, phone, counts, lastVisit: (sorted.find((a) => a.status === "completed") || {}).date || "", appointments: sorted.slice(0, 50).map(enrichAppointment) });
+  }
+  if (seg[1] === "doctor" && seg[2] === "remind" && seg[3] && method === "POST") {
+    if (!needRole(["doctor", "admin"])) return;
+    const appt = store.getAppointmentByRef(cleanStr(seg[3], 20).toUpperCase());
+    if (!appt) return fail(req, res, 404, "الحجز غير موجود");
+    if (user.role === "doctor" && user.doctor_id !== appt.doctor_id) return fail(req, res, 403, "هذا الحجز ليس لعيادتك");
+    if (!["pending", "confirmed"].includes(appt.status)) return fail(req, res, 409, "لا يمكن تذكير حجز بحالة «" + appt.status + "»");
+    const d = store.getDoctor(appt.doctor_id);
+    if (d) await notify(appt.ref, "reminder", appt, d);
+    store.markReminderSent(appt.ref);
+    audit(user, "appointment.remind", "appointment", appt.ref, appt.phone);
+    return sendJson(req, res, 200, { ok: true });
+  }
+  if (seg[1] === "doctor" && seg[2] === "photo" && method === "POST") {
+    if (!needRole(["doctor"])) return;
+    const up = decodeUploadedFile(body);
+    if (up.error) return fail(req, res, 400, up.error);
+    if (!["png", "jpg"].includes(up.ext)) return fail(req, res, 400, "الصورة يجب أن تكون PNG أو JPG");
+    const dir = path.join(__dirname, "data", "photos");
+    fs.mkdirSync(dir, { recursive: true });
+    const fname = `doctor-${user.doctor_id}-${Date.now()}.${up.ext}`;
+    fs.writeFileSync(path.join(dir, fname), up.buf);
+    const old = store.getDoctor(user.doctor_id);
+    if (old && old.photo) { try { fs.unlinkSync(path.join(dir, path.basename(old.photo))); } catch {} }
+    const doc = store.setDoctorPhoto(user.doctor_id, "/photos/" + fname);
+    audit(user, "doctor.photo", "doctor", user.doctor_id, fname);
+    return sendJson(req, res, 200, { ok: true, photo: doc.photo });
+  }
+  if (seg[1] === "doctor" && seg[2] === "photo" && method === "DELETE") {
+    if (!needRole(["doctor"])) return;
+    const dir = path.join(__dirname, "data", "photos");
+    const old = store.getDoctor(user.doctor_id);
+    if (old && old.photo) { try { fs.unlinkSync(path.join(dir, path.basename(old.photo))); } catch {} }
+    store.setDoctorPhoto(user.doctor_id, "");
+    audit(user, "doctor.photo_delete", "doctor", user.doctor_id, "");
+    return sendJson(req, res, 200, { ok: true });
+  }
+
   // Doctor self-service: holidays, blocked slots, public profile.
   if (seg[1] === "doctor" && (seg[2] === "holidays" || seg[2] === "blocked" || seg[2] === "profile") && method === "PATCH") {
     if (!needRole(["doctor", "admin"])) return;
@@ -1300,6 +1427,18 @@ async function api(req, res, seg) {
       const tele = [...new Set(arr.map((x) => cleanStr(x, 20)).filter(Boolean))];
       if (!tele.every((x) => ["video", "phone"].includes(x))) return fail(req, res, 400, "أنواع الاستشارة عن بُعد المدعومة: video، phone");
       fields.teleconsult = tele;
+    }
+    if (body.fee !== undefined) { const fee = parseInt(body.fee, 10); if (!(fee >= 0)) return fail(req, res, 400, "سعر الكشفية غير صحيح"); fields.fee = fee; }
+    if (body.slots !== undefined) {
+      const slots = Array.isArray(body.slots) ? [...new Set(body.slots.map((s) => cleanStr(s, 20)).filter(Boolean))] : [];
+      const slotOkP = (s) => { const m = String(s).match(/^(\d{1,2}):(\d{2})\s*(ص|م)$/); return m && +m[1] >= 1 && +m[1] <= 12 && +m[2] <= 59; };
+      if (!slots.length || !slots.every(slotOkP)) return fail(req, res, 400, "صيغة وقت غير صالحة — مثال: 09:00 ص");
+      fields.slots = slots;
+    }
+    if (body.workdays !== undefined) {
+      const wd = Array.isArray(body.workdays) ? [...new Set(body.workdays.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6))] : [];
+      if (!wd.length) return fail(req, res, 400, "أيام الدوام غير صالحة");
+      fields.workdays = wd;
     }
     return sendJson(req, res, 200, { ok: true, doctor: store.updateDoctorProfile(doc.id, fields) });
   }
@@ -1756,7 +1895,7 @@ const MANIFEST = {
   ],
 };
 const SW_JS = `
-const CACHE = "tabibi-v2";
+const CACHE = "tabibi-v3";
 const SHELL = ["/", "/icon.svg", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -1967,6 +2106,16 @@ const server = http.createServer(async (req, res) => {
     if (labRoute) return serveLabPage(req, res, parseInt(labRoute[1], 10));
     const pharmRoute = pathname.match(/^\/pharmacy\/(\d+)\/?$/);
     if (pharmRoute) return servePharmacyPage(req, res, parseInt(pharmRoute[1], 10));
+    const photoRoute = pathname.match(/^\/photos\/([A-Za-z0-9._-]+)$/);
+    if (photoRoute) {
+      const fname = photoRoute[1];
+      const ext = path.extname(fname).toLowerCase();
+      const types = { ".jpg": "image/jpeg", ".png": "image/png" };
+      const fp = path.join(ROOT, "data", "photos", fname);
+      if (!fname.startsWith("doctor-") || fname.includes("..") || !types[ext] || !fs.existsSync(fp)) { res.writeHead(404); return res.end("404"); }
+      res.writeHead(200, { "Content-Type": types[ext], "Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff" });
+      return fs.createReadStream(fp).pipe(res);
+    }
     const actionRoute = pathname.match(/^\/action\/([A-Za-z0-9._-]+)\/?$/);
     if (actionRoute) return serveActionPage(req, res, actionRoute[1]);
     if (pathname === "/" || pathname === "/index.html") {
