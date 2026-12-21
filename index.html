@@ -797,6 +797,7 @@ function updateAuthUI(){
     dash.hidden = !(me.role==="doctor"||me.role==="secretary"||me.role==="admin"||me.role==="lab"||me.role==="pharmacy");
     if (me.role==="doctor" || me.role==="secretary") refreshDashBadge();
     if (me.role==="lab") refreshLabBadge();
+    if (me.role==="pharmacy") refreshPharmacyBadge();
   } else {
     b.textContent="👤 دخول"; b.classList.remove("logged"); b.onclick=()=>openAuth(); dash.hidden=true;
   }
@@ -930,7 +931,7 @@ window.saveLabProfile = async ev => {
   catch(e){ toast(e.message); }
 };
 window.dashPharmStatus = async (ref, status, extra) => {
-  try { await patch("/api/pharmacy-orders/"+ref+"/status",{status,...(extra||{})}); toast("تم تحديث طلب الدواء"); openDashboard(); } catch(e){ toast(e.message); }
+  try { await patch("/api/pharmacy-orders/"+ref+"/status",{status,...(extra||{})}); toast(status==="delivered" ? "تم تسليم الطلب — أكّد التحصيل عند الاستلام" : "تم تحديث طلب الدواء"); if ($("#pharmOrderList")) refreshPharmacyDashboard(); else openDashboard(); } catch(e){ toast(e.message); }
 };
 window.dashPharmConfirm = async ref => {
   const v=prompt("السعر الإجمالي للطلب بالريال (ر.ي) — سيظهر للمريض قبل التجهيز:");
@@ -1321,6 +1322,115 @@ window.printLabSheet = async () => {
   } catch (e) { toast(e.message); }
 };
 
+// ---- Phase K: pharmacy dashboard tabs/finance/patient file ---------------------
+const PHARMS = { scope: "today", q: "", status: "", page: 1, timer: null };
+function pharmRowFn(o) {
+  let acts = "";
+  if (o.status === "pending") acts += `<button type="button" class="btn btn-sm" onclick="dashPharmConfirm('${esc(o.ref)}')">تأكيد مع السعر</button>`;
+  if (o.status === "confirmed") acts += `<button type="button" class="btn btn-sm" onclick="dashPharmStatus('${esc(o.ref)}','preparing')">بدء التجهيز</button>`;
+  if (o.status === "preparing") acts += `<button type="button" class="btn btn-sm" onclick="dashPharmStatus('${esc(o.ref)}','delivered')">تم التسليم ✓</button>`;
+  if (o.status === "delivered" && !o.paid) acts += `<button type="button" class="btn btn-sm" onclick="pharmMarkPaid('${esc(o.ref)}')">💵 تأكيد تحصيل ${o.quote_price != null ? fmt(o.quote_price) : ""}</button>`;
+  if (["pending", "confirmed", "preparing"].includes(o.status)) acts += `<button type="button" class="btn btn-sm btn-sec" onclick="pharmRemind('${esc(o.ref)}')">🔔 تذكير فوري</button>`;
+  if (o.hasPrescription) acts += `<a class="btn btn-sm btn-sec" href="/api/pharmacy-orders/${esc(o.ref)}/prescription" target="_blank" rel="noopener">📎 الوصفة المرفقة</a>`;
+  if (["pending", "confirmed", "preparing"].includes(o.status)) acts += `<button type="button" class="btn btn-sm btn-danger" onclick="dashPharmStatus('${esc(o.ref)}','cancelled')">إلغاء</button>`;
+  const stCls = o.status === "delivered" ? "st-confirmed" : o.status === "cancelled" ? "st-cancelled" : "st-pending";
+  const when = esc((o.created_at || "").slice(0, 16));
+  return `<div class="appt"><div class="row"><b>${esc(o.ref)}</b> <button type="button" style="background:none;border:none;padding:0;font:inherit;font-weight:800;color:#0b7a5c;cursor:pointer;text-decoration:underline" onclick="openPharmPatient('${esc(o.phone)}')">${esc(o.patient_name)} (${esc(o.phone)})</button> <span class="status ${stCls}">${PHARM_STATUS_AR[o.status] || esc(o.status)}</span></div>
+  <div class="meta">${when} • ${o.delivery_method === "delivery" ? `🛵 توصيل: ${esc(o.address || "")}` : "🏪 استلام من الفرع"} • الإجمالي: ${o.quote_price != null ? fmt(o.quote_price) : "لم يُسعَّر بعد"}${o.status === "delivered" ? (o.paid ? ' • <span class="status st-confirmed">مدفوع ✓</span>' : ' • <span class="status st-pending">غير محصّل</span>') : ""}<br>${esc(o.meds || "")}${o.notes ? `<br>«${esc(o.notes)}»` : ""}</div>
+  <div class="acts">${acts}</div></div>`;
+}
+async function loadPharmOrdersList() {
+  const box = $("#pharmOrderList"); if (!box) return;
+  document.querySelectorAll(".clinic-tab").forEach(t => t.classList.toggle("sel", t.dataset.scope === PHARMS.scope));
+  const params = new URLSearchParams({ scope: PHARMS.scope, q: PHARMS.q, status: PHARMS.status, page: String(PHARMS.page), limit: "50" });
+  let data;
+  try { data = await api("/api/pharmacy/orders?" + params.toString()); }
+  catch (e) { box.innerHTML = `<p class="sub">${esc(e.message)}</p>`; return; }
+  box.innerHTML = data.orders.length ? data.orders.map(pharmRowFn).join("") : '<p class="sub">لا طلبات في هذا العرض. جرّب نطاقاً أو بحثاً آخر.</p>';
+  const pg = $("#pharmPager");
+  if (pg) pg.innerHTML = data.pages > 1 ? `<div style="display:flex;gap:8px;align-items:center;margin-top:10px"><button type="button" class="btn btn-sm btn-sec" ${PHARMS.page <= 1 ? "disabled" : ""} onclick="pharmPg(-1)">السابق</button><span class="meta">صفحة ${data.page} من ${data.pages} — الإجمالي ${data.total}</span><button type="button" class="btn btn-sm btn-sec" ${PHARMS.page >= data.pages ? "disabled" : ""} onclick="pharmPg(1)">التالي</button></div>` : "";
+}
+window.pharmSetScope = async s => { PHARMS.scope = s; PHARMS.page = 1; await loadPharmOrdersList(); };
+window.pharmPg = async d => { PHARMS.page = Math.max(1, PHARMS.page + d); await loadPharmOrdersList(); };
+window.pharmDoSearch = async () => { PHARMS.q = ($("#pharmQ") ? $("#pharmQ").value.trim() : ""); PHARMS.page = 1; await loadPharmOrdersList(); };
+window.pharmStatusFilter = async v => { PHARMS.status = v; PHARMS.page = 1; await loadPharmOrdersList(); };
+async function loadPharmStats() {
+  const box = $("#pharmStats"); if (!box) return;
+  try {
+    const s = (await api("/api/pharmacy/summary")).summary;
+    const card = (v, l) => `<div class="stat-card"><b>${v}</b><span>${l}</span></div>`;
+    box.innerHTML = card(s.pending, "بانتظار المراجعة") + card(s.preparing, "قيد التجهيز") + card(s.todayOrders, "طلبات اليوم") + card(s.todayDelivery, "توصيل اليوم") + card(s.lowStock, "أدوية منخفضة المخزون") + card(s.unpaidDelivered, "مسلّمة غير محصّلة");
+  } catch (e) { box.innerHTML = ""; }
+}
+async function refreshPharmacyDashboard() { await Promise.all([loadPharmOrdersList(), loadPharmStats()]); refreshPharmacyBadge(); }
+async function refreshPharmacyBadge() {
+  const dash = $("#dashBtn");
+  if (!me || me.role !== "pharmacy" || !dash) return;
+  try {
+    const s = (await api("/api/pharmacy/summary")).summary;
+    const n = (s.pending || 0) + (s.unpaidDelivered || 0);
+    dash.innerHTML = n ? `💊 لوحة الصيدلية <span class="badge">${n}</span>` : "💊 لوحة الصيدلية";
+  } catch (e) {}
+}
+window.pharmRemind = async ref => {
+  try { await post("/api/pharmacy/remind/" + encodeURIComponent(ref), {}); toast("أُرسل تذكير فوري للمريض ✓"); }
+  catch (e) { toast(e.message); }
+};
+window.pharmMarkPaid = async (ref, paid = true) => {
+  try {
+    await patch("/api/pharmacy-orders/" + encodeURIComponent(ref) + "/pay", { paid });
+    toast(paid ? "تم تأكيد تحصيل الطلب ✓" : "أُلغي تأكيد التحصيل");
+    if ($("#pharmOrderList")) refreshPharmacyDashboard();
+    if ($("#pharmFinList") && $("#pharmFinList").innerHTML.trim()) loadPharmFinance();
+  } catch (e) { toast(e.message); }
+};
+window.loadPharmFinance = async () => {
+  const fromEl = $("#pharmFinFrom"), toEl = $("#pharmFinTo"), cards = $("#pharmFinCards"), list = $("#pharmFinList");
+  if (!cards || !list) return;
+  const params = new URLSearchParams({ from: fromEl ? fromEl.value : "", to: toEl ? toEl.value : "" });
+  let data;
+  try { data = await api("/api/pharmacy/finance?" + params.toString()); }
+  catch (e) { list.innerHTML = `<p class="sub">${esc(e.message)}</p>`; return; }
+  const f = data.finance;
+  window._pharmFin = f;
+  const card = (v, l) => `<div class="stat-card"><b>${v}</b><span>${l}</span></div>`;
+  cards.innerHTML = card(fmt(f.collected), "المحصّل في الفترة") + card(fmt(f.outstanding), "غير محصّل (مستحق)") + card(fmt(f.billed), "إجمالي المسلّم") + card(f.deliveredCount, "طلبات مسلّمة") + card(f.paidCount, "طلبات محصّلة");
+  list.innerHTML = f.orders.length ? f.orders.map(o => {
+    const paidB = o.status === "delivered" ? (o.paid ? '<span class="status st-confirmed">مدفوع ✓</span>' : `<button type="button" class="btn btn-sm" onclick="pharmMarkPaid('${esc(o.ref)}')">💵 تأكيد التحصيل</button>`) : "";
+    return `<div class="appt"><div class="row"><b>${esc(o.ref)}</b> <span>${esc(o.patient_name)} (${esc(o.phone)})</span></div><div class="meta">${esc((o.created_at || "").slice(0, 16))} • ${o.delivery_method === "delivery" ? "🛵 توصيل" : "🏪 استلام"} • الإجمالي ${o.quote_price != null ? fmt(o.quote_price) : "—"} • ${PHARM_STATUS_AR[o.status] || esc(o.status)}</div><div class="acts">${paidB}</div></div>`;
+  }).join("") : '<p class="sub">لا طلبات في هذه الفترة.</p>';
+};
+window.exportPharmFinanceCsv = () => {
+  const f = window._pharmFin;
+  if (!f || !f.orders.length) return toast("اعرض المالية أولاً أو لا توجد طلبات في الفترة");
+  const q = v => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+  const rows = [["المرجع", "المريض", "الجوال", "التاريخ", "النوع", "الإجمالي (ر.ي)", "الحالة", "مدفوع"]];
+  for (const o of f.orders) rows.push([o.ref, o.patient_name, o.phone, (o.created_at || "").slice(0, 10), o.delivery_method === "delivery" ? "توصيل" : "استلام", o.quote_price ?? "", PHARM_STATUS_AR[o.status] || o.status, o.paid ? "نعم" : "لا"]);
+  const csv = "﻿" + rows.map(r => r.map(q).join(",")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `pharmacy-finance-${f.from}-${f.to}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+window.openPharmPatient = async phone => {
+  openModal('<p class="sub"><span class="spin"></span> جارٍ تحميل ملف المريض…</p>');
+  try {
+    const res = await api("/api/pharmacy/patient?phone=" + encodeURIComponent(phone));
+    const p = res.patient, tt = p.totals;
+    const card = (v, l) => `<div class="stat-card"><b>${v}</b><span>${l}</span></div>`;
+    const rows = p.orders.length ? p.orders.map(o => `<div class="appt"><div class="row"><b>${esc(o.ref)}</b> <span>${esc((o.created_at || "").slice(0, 16))}</span> <span class="status ${o.status === "delivered" ? "st-confirmed" : o.status === "cancelled" ? "st-cancelled" : "st-pending"}">${PHARM_STATUS_AR[o.status] || esc(o.status)}</span></div><div class="meta">${esc(o.meds || "")} • ${o.quote_price != null ? fmt(o.quote_price) : "لم يُسعَّر"}${o.status === "delivered" ? (o.paid ? ' • <span class="status st-confirmed">مدفوع ✓</span>' : ' • <span class="status st-pending">غير محصّل</span>') : ""}</div></div>`).join("") : '<p class="sub">لا طلبات سابقة لدى هذه الصيدلية لهذا المريض.</p>';
+    openModal(`<h2>👤 ملف مريض لدى صيدليتك</h2><div class="sub" dir="ltr" style="text-align:right">${esc(p.phone)}</div>
+    <div class="stat-grid">${card(tt.orders, "طلبات سابقة")}${card(tt.delivered, "تم تسليمها")}${card(fmt(tt.collected), "ما حصّلته منه")}${card(fmt(tt.outstanding), "عليه مستحق")}</div>
+    ${rows}<button class="btn btn-sec" onclick="closeModal()">إغلاق</button>`, true);
+  } catch (e) { openModal(`<h2>تعذر التحميل</h2><p class="sub">${esc(e.message)}</p>`); }
+};
+window.copyPharmLink = async () => {
+  const url = location.origin + "/pharmacy/" + me.pharmacyId;
+  try { await navigator.clipboard.writeText(url); toast("تم نسخ رابط صيدليتك ✓ شاركه مع مرضاك"); }
+  catch (e) { prompt("انسخ رابط صيدليتك وشاركه:", url); }
+};
+
 window.openDashboard = async () => {
   if (!me || !["doctor","secretary","admin","lab","pharmacy"].includes(me.role)) { toast("هذه اللوحة للأطباء والمختبرات والصيدليات والإدارة — سجل الدخول أولاً"); openAuth(); return; }
   if (me.role==="admin") { openAdmin(); return; }
@@ -1512,33 +1622,65 @@ window.openDashboard = async () => {
       if (LABS.timer) clearInterval(LABS.timer);
       LABS.timer = setInterval(() => { const list=$("#labOrderList"); if(!list || !$("#overlay").classList.contains("open")) return; const ae=document.activeElement; if(ae && $("#modalBody").contains(ae) && ["INPUT","TEXTAREA","SELECT"].includes(ae.tagName)) return; refreshLabDashboard(); }, 45000);
     } else if (me.role==="pharmacy") {
-      const [ordersRes, pharmRes, medsRes] = await Promise.all([api("/api/pharmacy/orders"), api("/api/pharmacies/" + me.pharmacyId), api("/api/pharmacies/" + me.pharmacyId + "/medicines?all=1").catch(()=>({medicines:[]} ))]);
-      const medsRows = (medsRes.medicines||[]).map(medRow).join("");
+      const [pharmRes, medsRes] = await Promise.all([api("/api/pharmacies/" + me.pharmacyId), api("/api/pharmacies/" + me.pharmacyId + "/medicines?all=1").catch(()=>({medicines:[]}))]);
       const pharm = pharmRes.pharmacy;
-      const rows = ordersRes.orders.map(o=>`<div class="appt"><div class="row"><b>${esc(o.ref)}</b> <span>${esc(o.patient_name)} (${esc(o.phone)})</span> <span class="status ${o.status==="delivered"?"st-confirmed":o.status==="cancelled"?"st-cancelled":"st-pending"}">${PHARM_STATUS_AR[o.status]||esc(o.status)}</span></div>
-      <div class="meta">${o.delivery_method==="delivery"?`🛵 توصيل: ${esc(o.address||"")}`:"🏪 استلام من الفرع"} • الإجمالي: ${o.quote_price!=null?fmt(o.quote_price):"لم يُسعَّر بعد"}<br>${esc(o.meds||"")}${o.notes?`<br>«${esc(o.notes)}»`:""}</div>
-      <div class="acts">
-        ${o.status==="pending"?`<button type="button" class="btn btn-sm" onclick="dashPharmConfirm('${esc(o.ref)}')">تأكيد مع السعر</button>`:""}
-        ${o.status==="confirmed"?`<button type="button" class="btn btn-sm" onclick="dashPharmStatus('${esc(o.ref)}','preparing')">بدء التجهيز</button>`:""}
-        ${o.status==="preparing"?`<button type="button" class="btn btn-sm" onclick="dashPharmStatus('${esc(o.ref)}','delivered')">تم التسليم ✓</button>`:""}
-        ${(o.status!=="delivered"&&o.status!=="cancelled")?`<button type="button" class="btn btn-sm btn-danger" onclick="dashPharmStatus('${esc(o.ref)}','cancelled')">إلغاء</button>`:""}
-        ${o.hasPrescription?`<a class="btn btn-sm btn-sec" href="/api/pharmacy-orders/${esc(o.ref)}/prescription">📎 الوصفة المرفقة</a>`:""}
-      </div></div>`).join("");
-      openModal(`<h2>💊 لوحة الصيدلية</h2><div class="sub">${esc(pharm.name)} — راجع الطلبات، أدخل السعر الإجمالي عند التأكيد، ولا تصرف دواءً موصوفاً دون وصفة سارية.</div>
-      ${rows||'<p class="sub">لا طلبات دواء بعد.</p>'}
-      <h3 style="margin:20px 0 8px">💊 مخزوني وأسعاري (يظهر للمرضى المتوفر فقط)</h3>
-      <div id="medList">${medsRows||'<p class="sub">لا أدوية بالمخزون بعد — أضف أول دواء.</p>'}</div>
-      <button type="button" class="btn btn-sm btn-sec" onclick="addMedRow()">+ إضافة دواء</button>
-      <h3 style="margin:20px 0 8px">⚙️ بيانات صيدليتي</h3>
-      <form onsubmit="savePharmProfile(event)"><div class="form2">
-        <div><label class="f">جوال الصيدلية</label><input name="phone" inputmode="tel" value="${esc(pharm.phone||"")}"></div>
-        <div><label class="f">واتساب الصيدلية</label><input name="whatsapp" inputmode="tel" value="${esc(pharm.whatsapp||"")}"></div>
-        <div><label class="f">ساعات العمل</label><input name="hours" value="${esc(pharm.hours||"")}"></div>
-        <div><label class="f">رسوم التوصيل (ر.ي)</label><input name="deliveryFee" type="number" min="0" value="${pharm.deliveryFee||0}"></div>
-        <div class="full"><label class="f">العنوان التفصيلي</label><input name="address" value="${esc(pharm.address||"")}"></div>
-        <div class="full"><label class="f">خدمات إضافية (افصل بفاصلة)</label><input name="services" value="${esc((pharm.services||[]).join("، "))}"></div>
-        <div class="full"><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="pharmDelivery" ${pharm.delivery?"checked":""}> 🛵 أوفر توصيلاً منزلياً</label></div>
-      </div><button class="btn btn-sm" type="submit" style="margin-top:12px">حفظ البيانات</button></form>`, true);
+      const medsRows = (medsRes.medicines||[]).map(medRow).join("");
+      PHARMS.scope = "today"; PHARMS.q = ""; PHARMS.status = ""; PHARMS.page = 1;
+      openModal(`<h2>💊 لوحة صيدلية ${esc(pharm.name)}</h2>
+      <div class="sub">${esc(pharm.area)} — راجع الطلبات بالتبويبات، أدخل السعر الإجمالي عند التأكيد، ولا تصرف دواءً موصوفاً دون وصفة سارية. أكّد تحصيل كل طلب مسلّم.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button type="button" class="btn btn-sm" onclick="copyPharmLink()">🔗 نسخ رابط الصيدلية لمرضاي</button>
+        <a class="btn btn-sm btn-sec" href="/pharmacy/${pharm.id}" target="_blank" rel="noopener">👁️ معاينة صفحتي العامة</a>
+      </div>
+      <div id="pharmStats" class="stat-grid"></div>
+      <div class="clinic-tabs">
+        <button type="button" class="clinic-tab sel" data-scope="today" onclick="pharmSetScope('today')">📅 اليوم</button>
+        <button type="button" class="clinic-tab" data-scope="active" onclick="pharmSetScope('active')">قيد التنفيذ</button>
+        <button type="button" class="clinic-tab" data-scope="history" onclick="pharmSetScope('history')">السجل</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <input id="pharmQ" placeholder="ابحث برقم جوال المريض أو اسمه أو مرجع الطلب…" style="flex:2;min-width:180px;border:1.5px solid var(--line);border-radius:12px;padding:11px" onkeydown="if(event.key==='Enter')pharmDoSearch()">
+        <button type="button" class="btn btn-sm" onclick="pharmDoSearch()">بحث</button>
+        <select id="pharmStatusF" onchange="pharmStatusFilter(this.value)" style="flex:1;min-width:150px;border:1.5px solid var(--line);border-radius:12px;padding:11px">
+          <option value="">كل الحالات</option>
+          ${Object.entries(PHARM_STATUS_AR).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join("")}
+        </select>
+      </div>
+      <div id="pharmOrderList"><p class="sub"><span class="spin"></span> جارٍ تحميل الطلبات…</p></div>
+      <div id="pharmPager"></div>
+      <details style="margin-top:14px" id="pharmFinDetails">
+        <summary style="font-weight:800;cursor:pointer">💰 مالية الصيدلية (التحصيل والتقارير)</summary>
+        <div class="sub" style="margin-top:6px">الفترة افتراضياً آخر 30 يوماً. «المحصّل» ما أكّدت تحصيله نقداً من زر تأكيد التحصيل في أي طلب مسلّم.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+          <input type="date" id="pharmFinFrom" style="flex:1;min-width:140px;border:1.5px solid var(--line);border-radius:12px;padding:11px">
+          <input type="date" id="pharmFinTo" style="flex:1;min-width:140px;border:1.5px solid var(--line);border-radius:12px;padding:11px">
+          <button type="button" class="btn btn-sm" onclick="loadPharmFinance()">عرض</button>
+          <button type="button" class="btn btn-sm btn-sec" onclick="exportPharmFinanceCsv()">📥 تصدير CSV</button>
+        </div>
+        <div id="pharmFinCards" class="stat-grid"></div>
+        <div id="pharmFinList"></div>
+      </details>
+      <details style="margin-top:16px" id="pharmProfileDetails">
+        <summary style="font-weight:800;cursor:pointer">💊 مخزوني وأسعاري وبيانات صيدليتي</summary>
+        <h3 style="margin:16px 0 8px">💊 مخزوني وأسعاري (يظهر للمرضى المتوفر فقط)</h3>
+        <div class="sub">«تنبيه ≤» هو حد المخزون المنخفض: يظهر تنبيه في اللوحة وملخصها عندما تنزل الكمية عنه أو تساويه.</div>
+        <div id="medList" style="margin-top:10px">${medsRows||'<p class="sub">لا أدوية بالمخزون بعد — أضف أول دواء.</p>'}</div>
+        <button type="button" class="btn btn-sm btn-sec" onclick="addMedRow()">+ إضافة دواء</button>
+        <h3 style="margin:20px 0 8px">⚙️ بيانات صيدليتي</h3>
+        <form onsubmit="savePharmProfile(event)"><div class="form2">
+          <div><label class="f">جوال الصيدلية</label><input name="phone" inputmode="tel" value="${esc(pharm.phone||"")}"></div>
+          <div><label class="f">واتساب الصيدلية</label><input name="whatsapp" inputmode="tel" value="${esc(pharm.whatsapp||"")}"></div>
+          <div><label class="f">ساعات العمل</label><input name="hours" value="${esc(pharm.hours||"")}"></div>
+          <div><label class="f">رسوم التوصيل (ر.ي)</label><input name="deliveryFee" type="number" min="0" value="${pharm.deliveryFee||0}"></div>
+          <div class="full"><label class="f">العنوان التفصيلي</label><input name="address" value="${esc(pharm.address||"")}"></div>
+          <div class="full"><label class="f">خدمات إضافية (افصل بفاصلة)</label><input name="services" value="${esc((pharm.services||[]).join("، "))}"></div>
+          <div class="full"><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="pharmDelivery" ${pharm.delivery?"checked":""}> 🛵 أوفر توصيلاً منزلياً</label></div>
+        </div><button class="btn btn-sm" type="submit" style="margin-top:12px">حفظ البيانات</button></form>
+      </details>`, true);
+      loadPharmStats(); loadPharmOrdersList();
+      { const fEl = $("#pharmFinFrom"), tEl = $("#pharmFinTo"); const fmtD = d => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Aden", year: "numeric", month: "2-digit", day: "2-digit" }).format(d); if (fEl) fEl.value = fmtD(new Date(Date.now() - 29 * 864e5)); if (tEl) tEl.value = fmtD(new Date()); loadPharmFinance(); }
+      if (PHARMS.timer) clearInterval(PHARMS.timer);
+      PHARMS.timer = setInterval(() => { const list=$("#pharmOrderList"); if(!list || !$("#overlay").classList.contains("open")) return; const ae=document.activeElement; if(ae && $("#modalBody").contains(ae) && ["INPUT","TEXTAREA","SELECT"].includes(ae.tagName)) return; refreshPharmacyDashboard(); }, 45000);
     }
   } catch(e){ openModal(`<h2>لوحة التحكم</h2><p class="sub">${esc(e.message)}</p>`); }
 };
@@ -1813,7 +1955,7 @@ function pharmOrderCard(o){
   const canC = o.status==="pending";
   const total = o.quote_price!=null ? fmt(o.quote_price) : "بانتظار سعر الصيدلية";
   return `<div class="appt"><div class="row"><b>💊 ${esc(o.pharmacyName||"صيدلية")}</b> <span class="meta">${esc(o.ref)}</span> <span class="status st-${o.status==="delivered"?"confirmed":o.status==="cancelled"?"cancelled":"pending"}">${PHARM_STATUS_AR[o.status]||esc(o.status)}</span></div>
-  <div class="meta">${o.delivery_method==="delivery"?"🛵 توصيل منزلي":"🏪 استلام من الفرع"} • الإجمالي: ${total}${o.hasPrescription?" • 📎 وصفة مرفقة":""}<br>${esc(o.meds||"")}</div>
+  <div class="meta">${o.delivery_method==="delivery"?"🛵 توصيل منزلي":"🏪 استلام من الفرع"} • الإجمالي: ${total}${o.status==="delivered" ? (o.paid ? ' • <span class="status st-confirmed">مدفوع ✓</span>' : " • الدفع نقداً عند الاستلام") : ""}${o.hasPrescription?" • 📎 وصفة مرفقة":""}<br>${esc(o.meds||"")}</div>
   <div class="acts">${o.status==="delivered"?`<button type="button" class="btn btn-sm" onclick="openPharmReview('${esc(o.ref)}',${o.pharmacy_id})">⭐ قيّم الصيدلية</button>`:""}${canC?`<button type="button" class="btn btn-sm btn-danger" onclick="cancelPharmacyOrder('${esc(o.ref)}')">إلغاء الطلب</button>`:""}</div>
   </div>`;
 }
@@ -1930,15 +2072,17 @@ function medRow(m){
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">
       <input class="med-price" style="width:120px" type="number" min="0" placeholder="السعر ر.ي" value="${m.price||0}">
       <input class="med-stock" style="width:110px" type="number" min="0" placeholder="الكمية" value="${m.stock||0}">
+      <input class="med-threshold" style="width:120px" type="number" min="0" placeholder="تنبيه ≤" value="${m.low_stock_threshold ?? 5}">
       <label class="chk" style="display:flex;gap:5px;align-items:center"><input type="checkbox" class="med-rx" ${m.requiresPrescription?"checked":""}> بوصفة</label>
       <input class="med-alts" style="flex:1;min-width:150px" placeholder="بدائل بأسمائها (افصل بفاصلة)" value="${esc(((m.alternatives||[]).map(a=>a.name).join("، ")))}">
+      ${m.id && m.lowStock ? '<span class="status st-pending">مخزون منخفض ⚠️</span>' : ""}
       <button type="button" class="btn btn-sm" onclick="saveMedRow(this)">${m.id?"حفظ":"إضافة"}</button>
       ${m.id?`<button type="button" class="btn btn-sm btn-danger" onclick="deleteMedRow(${m.id})">حذف</button>`:""}
     </div></div>`;
 }
 window.addMedRow = () => { const el=$("#medList"); if(el){ el.insertAdjacentHTML("beforeend", medRow({})); } };
 async function medRowPayload(row){
-  return { name:row.querySelector(".med-name").value.trim(), genericName:row.querySelector(".med-generic").value.trim(), strength:row.querySelector(".med-strength").value.trim(), form:row.querySelector(".med-form").value.trim(), price:row.querySelector(".med-price").value, stock:row.querySelector(".med-stock").value, requiresPrescription:row.querySelector(".med-rx").checked, alternativeNames:row.querySelector(".med-alts").value.split(/[,،]/).map(x=>x.trim()).filter(Boolean) };
+  return { name:row.querySelector(".med-name").value.trim(), genericName:row.querySelector(".med-generic").value.trim(), strength:row.querySelector(".med-strength").value.trim(), form:row.querySelector(".med-form").value.trim(), price:row.querySelector(".med-price").value, stock:row.querySelector(".med-stock").value, lowStockThreshold:row.querySelector(".med-threshold").value, requiresPrescription:row.querySelector(".med-rx").checked, alternativeNames:row.querySelector(".med-alts").value.split(/[,،]/).map(x=>x.trim()).filter(Boolean) };
 }
 window.saveMedRow = async btn => {
   const row=btn.closest(".med-row"); const id=row.dataset.id;

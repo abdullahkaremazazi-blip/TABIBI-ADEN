@@ -133,6 +133,7 @@ function validateMedicineFields(body) {
   for (const [k, col] of [["genericName", 120], ["strength", 40], ["form", 40]]) if (body[k] !== undefined) fields[k] = cleanStr(body[k], col);
   if (body.price !== undefined) { const v = parseInt(body.price, 10); if (!(v >= 0)) return { error: "سعر الدواء غير صحيح" }; fields.price = v; }
   if (body.stock !== undefined) { const v = parseInt(body.stock, 10); if (!(v >= 0)) return { error: "الكمية بالمخزون غير صحيحة" }; fields.stock = v; }
+  if (body.lowStockThreshold !== undefined) { const v = parseInt(body.lowStockThreshold, 10); if (!(v >= 0) || v > 9999) return { error: "حد تنبيه المخزون المنخفض غير صحيح" }; fields.lowStockThreshold = v; }
   if (body.requiresPrescription !== undefined) fields.requiresPrescription = !!body.requiresPrescription;
   return { fields };
 }
@@ -222,7 +223,7 @@ function enrichPharmacyOrder(o) {
   if (!o) return null;
   const { prescription_key, ...rest } = o;
   const n = store.getPharmacy(o.pharmacy_id);
-  return { ...rest, hasPrescription: !!prescription_key, pharmacyName: n ? n.name : "", pharmacyPhone: n ? n.phone : "", deliveryFee: n ? n.deliveryFee || 0 : 0 };
+  return { ...rest, paid: !!rest.paid_at, hasPrescription: !!prescription_key, pharmacyName: n ? n.name : "", pharmacyPhone: n ? n.phone : "", deliveryFee: n ? n.deliveryFee || 0 : 0 };
 }
 function effectiveSlots(doctor, dow) {
   const ws = doctor.weekday_slots && typeof doctor.weekday_slots === "object" ? doctor.weekday_slots[String(dow)] : null;
@@ -420,6 +421,17 @@ function runReminders() {
     }
     if (staleL.length) console.log(`[lab-expire] cancelled ${staleL.length} stale pending lab order(s)`);
   } catch (e) { console.error("[lab-expire]", e.message); }
+  try {
+    const hoursP = parseInt(process.env.PENDING_CONFIRM_HOURS || "24", 10) || 24;
+    const staleP = store.expireStalePendingPharmacies(hoursP);
+    for (const o of staleP) {
+      store.setPharmacyOrderStatus(o.ref, "cancelled");
+      const pharm = store.getPharmacy(o.pharmacy_id);
+      sendNotification(o.ref, "pharmacy-expired", { channel: "sms", recipient: o.phone, message: `انتهت صلاحية طلب الدواء ${o.ref} لدى ${pharm ? pharm.name : "الصيدلية"} لعدم تأكيده خلال ${hoursP} ساعة — أعد الطلب متى أردت من طبيبي عدن.` });
+      audit(null, "pharmacyorder.expire_pending", "pharmacy_order", o.ref, `unconfirmed >${hoursP}h`);
+    }
+    if (staleP.length) console.log(`[pharmacy-expire] cancelled ${staleP.length} stale pending pharmacy order(s)`);
+  } catch (e) { console.error("[pharmacy-expire]", e.message); }
   try {
     for (const a of store.dueReminders()) {
       const d = store.getDoctor(a.doctor_id);
@@ -1051,7 +1063,7 @@ async function api(req, res, seg) {
     if (!v.fields.name) return fail(req, res, 400, "اسم الدواء مطلوب");
     const med = store.insertMedicine({
       pharmacyId: pharm.id, name: v.fields.name, genericName: v.fields.genericName || "", strength: v.fields.strength || "",
-      form: v.fields.form || "", price: v.fields.price || 0, stock: v.fields.stock || 0,
+      form: v.fields.form || "", price: v.fields.price || 0, stock: v.fields.stock || 0, lowStockThreshold: v.fields.lowStockThreshold ?? 5,
       requiresPrescription: !!v.fields.requiresPrescription, alternatives: [],
     });
     if (body.alternativeNames !== undefined) store.updateMedicine(med.id, { alternatives: resolveAlternativeIds(pharm.id, body.alternativeNames).filter((id) => id !== med.id) });
@@ -1439,7 +1451,53 @@ async function api(req, res, seg) {
   if (seg[1] === "pharmacy" && seg[2] === "orders" && method === "GET") {
     if (!needRole(["pharmacy", "admin"], "هذه اللوحة للصيدليات والإدارة")) return;
     const pharmacyId = user.role === "admin" ? parseInt(q.get("pharmacyId") || "0", 10) || null : user.pharmacy_id;
+    const scoped = q.get("scope") !== null || q.get("q") !== null || q.get("status") !== null || q.get("page") !== null;
+    if (scoped) {
+      if (!pharmacyId) return fail(req, res, 400, "pharmacyId مطلوب");
+      const scope = cleanStr(q.get("scope") || "today", 20);
+      if (!["today", "active", "history"].includes(scope)) return fail(req, res, 400, "نطاق غير صالح");
+      const page = Math.max(1, parseInt(q.get("page") || "1", 10) || 1);
+      const limit = Math.min(200, Math.max(1, parseInt(q.get("limit") || "50", 10) || 50));
+      const { rows, total } = store.pharmacyOrdersFiltered({ pharmacyId, scope, search: cleanStr(q.get("q") || "", 60), status: cleanStr(q.get("status") || "", 20), limit, offset: (page - 1) * limit });
+      return sendJson(req, res, 200, { ok: true, orders: rows.map(enrichPharmacyOrder), total, page, limit, pages: Math.max(1, Math.ceil(total / limit)) });
+    }
     return sendJson(req, res, 200, { ok: true, orders: store.listPharmacyOrdersByPharmacy(pharmacyId).map(enrichPharmacyOrder) });
+  }
+  if (seg[1] === "pharmacy" && seg[2] === "summary" && method === "GET") {
+    if (!needRole(["pharmacy", "admin"], "هذه اللوحة للصيدليات والإدارة")) return;
+    const pharmacyId = user.role === "admin" ? parseInt(q.get("pharmacyId") || "0", 10) || null : user.pharmacy_id;
+    if (!pharmacyId) return fail(req, res, 400, "pharmacyId مطلوب");
+    return sendJson(req, res, 200, { ok: true, summary: store.pharmacySummary(pharmacyId) });
+  }
+  if (seg[1] === "pharmacy" && seg[2] === "finance" && method === "GET") {
+    if (!needRole(["pharmacy", "admin"], "هذه اللوحة للصيدليات والإدارة")) return;
+    const pharmacyId = user.role === "admin" ? parseInt(q.get("pharmacyId") || "0", 10) || null : user.pharmacy_id;
+    if (!pharmacyId) return fail(req, res, 400, "pharmacyId مطلوب");
+    let from = cleanStr(q.get("from") || "", 12), to = cleanStr(q.get("to") || "", 12);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) from = todayISO(-29);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(to)) to = todayISO(0);
+    if (from > to) { const tmp = from; from = to; to = tmp; }
+    const fin = store.pharmacyFinance(pharmacyId, from, to);
+    return sendJson(req, res, 200, { ok: true, finance: { from: fin.from, to: fin.to, billed: fin.billed, collected: fin.collected, outstanding: fin.outstanding, deliveredCount: fin.deliveredCount, paidCount: fin.paidCount, byStatus: fin.byStatus, orders: fin.orders.map(enrichPharmacyOrder) } });
+  }
+  if (seg[1] === "pharmacy" && seg[2] === "patient" && method === "GET") {
+    if (!needRole(["pharmacy", "admin"], "هذه اللوحة للصيدليات والإدارة")) return;
+    const pharmacyId = user.role === "admin" ? parseInt(q.get("pharmacyId") || "0", 10) || null : user.pharmacy_id;
+    const phone = normalizePhone(q.get("phone") || "");
+    if (!pharmacyId || !phone) return fail(req, res, 400, "رقم جوال المريض مطلوب");
+    const pf = store.pharmacyPatientOrders(pharmacyId, phone);
+    return sendJson(req, res, 200, { ok: true, patient: { phone, orders: pf.orders.map(enrichPharmacyOrder), totals: pf.totals } });
+  }
+  if (seg[1] === "pharmacy" && seg[2] === "remind" && seg[3] && method === "POST") {
+    if (!needRole(["pharmacy", "admin"], "هذه اللوحة للصيدليات والإدارة")) return;
+    const order = store.getPharmacyOrderByRef(cleanStr(seg[3], 20).toUpperCase());
+    if (!order) return fail(req, res, 404, "طلب الدواء غير موجود");
+    if (user.role !== "admin" && user.pharmacy_id !== order.pharmacy_id) return fail(req, res, 403, "هذا الطلب ليس لدى صيدليتك");
+    if (!["pending", "confirmed", "preparing"].includes(order.status)) return fail(req, res, 409, "التذكير للطلبات قيد التنفيذ فقط");
+    const pharm = store.getPharmacy(order.pharmacy_id);
+    await sendNotification(order.ref, "pharmacy-reminder", { channel: "sms", recipient: order.phone, message: `تذكير: طلب الدواء ${order.ref} لدى ${pharm ? pharm.name : "الصيدلية"} ما زال قيد التنفيذ — ${order.delivery_method === "delivery" ? "سيصلك توصيلاً إلى: " + (order.address || "") : "استلمه من الفرع عند إشعارك بجاهزيته"}. للاستفسار تواصل مع الصيدلية مباشرة.` });
+    audit(user, "pharmacyorder.remind", "pharmacy_order", order.ref, "");
+    return sendJson(req, res, 200, { ok: true });
   }
   if (seg[1] === "pharmacy" && seg[2] === "profile" && method === "PATCH") {
     if (!needRole(["pharmacy", "admin"], "هذه اللوحة للصيدليات والإدارة")) return;
@@ -1475,6 +1533,8 @@ async function api(req, res, seg) {
     if (!isPharm && !isOwner) return fail(req, res, 403, "غير مصرّح بتعديل هذا الطلب");
     if (["delivered", "cancelled"].includes(order.status)) return fail(req, res, 409, "الطلب مغلق نهائياً");
     if (!isPharm && status !== "cancelled") return fail(req, res, 403, "يمكنك إلغاء طلبك فقط؛ بقية الحالات من الصيدلية");
+    const pharmTransitions = { pending: ["confirmed", "cancelled"], confirmed: ["preparing", "cancelled"], preparing: ["delivered", "cancelled"] };
+    if (!(pharmTransitions[order.status] || []).includes(status)) return fail(req, res, 409, `لا يمكن نقل الطلب من «${order.status}» إلى «${status}»`);
     let quotePrice;
     if (status === "confirmed" && isPharm) {
       quotePrice = parseInt(body.quotePrice, 10);
@@ -1484,6 +1544,18 @@ async function api(req, res, seg) {
     audit(user, "pharmacyorder.status", "pharmacy_order", order.ref, `${order.status} -> ${status}${quotePrice !== undefined ? " quote=" + quotePrice : ""}`);
     const pharm = store.getPharmacy(order.pharmacy_id);
     if (isPharm) sendNotification(order.ref, "pharmacy-status", { channel: "sms", recipient: order.phone, message: `تحديث طلب الدواء ${order.ref} لدى ${pharm ? pharm.name : "الصيدلية"}: ${status === "confirmed" ? `تم التأكيد — الإجمالي ${quotePrice} ر.ي` : status === "preparing" ? "جارٍ تجهيز طلبك" : status === "delivered" ? "تم تسليم طلبك بنجاح" : "أُلغي الطلب"}.` });
+    return sendJson(req, res, 200, { ok: true, order: enrichPharmacyOrder(store.getPharmacyOrderByRef(order.ref)) });
+  }
+
+  if (seg[1] === "pharmacy-orders" && seg[2] && seg[3] === "pay" && method === "PATCH") {
+    const order = store.getPharmacyOrderByRef(cleanStr(seg[2], 20).toUpperCase());
+    if (!order) return fail(req, res, 404, "طلب الدواء غير موجود");
+    const isPharm = user && ((user.role === "pharmacy" && user.pharmacy_id === order.pharmacy_id) || user.role === "admin");
+    if (!isPharm) return fail(req, res, 403, "تأكيد التحصيل من الصيدلية صاحبة الطلب فقط");
+    if (order.status === "cancelled") return fail(req, res, 409, "لا يمكن تحصيل طلب ملغي");
+    const paid = body.paid !== false;
+    store.markPharmacyPaid(order.ref, paid);
+    audit(user, paid ? "pharmacyorder.collect" : "pharmacyorder.uncollect", "pharmacy_order", order.ref, `${order.quote_price || 0}`);
     return sendJson(req, res, 200, { ok: true, order: enrichPharmacyOrder(store.getPharmacyOrderByRef(order.ref)) });
   }
 
@@ -2197,7 +2269,7 @@ const MANIFEST = {
   ],
 };
 const SW_JS = `
-const CACHE = "tabibi-v7";
+const CACHE = "tabibi-v8";
 const SHELL = ["/", "/icon.svg", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

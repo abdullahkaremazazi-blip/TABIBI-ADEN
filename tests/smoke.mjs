@@ -1244,4 +1244,64 @@ step("admin login + stats + slot validation + create doctor OK");
   step("lab receptionist removal demotes access immediately");
 }
 
+// 22) Phase K: pharmacy daily ops — scoped lists, transition guard, cash collection, finance, patient file, low stock
+{
+  await login("770000000");
+  r = await call("POST", "/api/admin/pharmacies", { name: "صيدلية مرحلة K", area: "المعلا", phone: "770300055", hours: "8ص – 11م", delivery: true, deliveryFee: 1000 });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const pharmK = r.json.pharmacy;
+  r = await call("POST", "/api/pharmacy/medicines", { pharmacyId: pharmK.id, name: "بنادول اختبار K", price: 2000, stock: 3, lowStockThreshold: 5 });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.equal(r.json.medicine.lowStock, true);
+  cookie = "";
+  r = await call("POST", "/api/pharmacy-orders", { pharmacyId: pharmK.id, patientName: "مريض صيدلية K", phone: "771234567", meds: "بنادول علبة", method: "delivery", address: "المعلا — شارع حافون عمارة 3" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const refP1 = r.json.order.ref;
+  r = await call("PATCH", `/api/pharmacy-orders/${refP1}/pay`, { paid: true });
+  assert.equal(r.status, 403, "patient must not mark own pharmacy order paid");
+  await login("770000000");
+  r = await call("GET", `/api/pharmacy/orders?scope=today&pharmacyId=${pharmK.id}`);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.orders.some((o) => o.ref === refP1));
+  r = await call("GET", `/api/pharmacy/orders?scope=bogus&pharmacyId=${pharmK.id}`);
+  assert.equal(r.status, 400);
+  r = await call("PATCH", `/api/pharmacy-orders/${refP1}/status`, { status: "confirmed", quotePrice: 5000 });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", `/api/pharmacy-orders/${refP1}/status`, { status: "delivered" });
+  assert.equal(r.status, 409, "confirmed -> delivered must be rejected (preparing first)");
+  r = await call("PATCH", `/api/pharmacy-orders/${refP1}/status`, { status: "preparing" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", `/api/pharmacy-orders/${refP1}/status`, { status: "delivered" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("GET", `/api/pharmacy/summary?pharmacyId=${pharmK.id}`);
+  assert.equal(r.json.summary.lowStock, 1);
+  assert.equal(r.json.summary.unpaidDelivered, 1);
+  assert.equal(r.json.summary.unpaidAmount, 5000);
+  step("pharmacy ops: scoped lists, transition guard, low-stock + unpaid summary");
+  r = await call("PATCH", `/api/pharmacy-orders/${refP1}/pay`, { paid: true });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.order.paid_at);
+  const todayK = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Aden", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  r = await call("GET", `/api/pharmacy/finance?from=${todayK}&to=${todayK}&pharmacyId=${pharmK.id}`);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.finance.billed, 5000);
+  assert.equal(r.json.finance.collected, 5000);
+  assert.equal(r.json.finance.outstanding, 0);
+  step("pharmacy collection + finance totals OK");
+  cookie = "";
+  r = await call("POST", "/api/pharmacy-orders", { pharmacyId: pharmK.id, patientName: "مريض صيدلية K", phone: "771234567", meds: "فيتامين سي", method: "pickup" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const refP2 = r.json.order.ref;
+  await login("770000000");
+  r = await call("POST", `/api/pharmacy/remind/${refP2}`, {});
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("GET", `/api/admin/notifications?ref=${refP2}&kind=pharmacy-reminder`);
+  assert.ok((r.json.notifications || []).some((n) => (n.message || "").includes(refP2)), "manual pharmacy reminder SMS queued");
+  r = await call("GET", `/api/pharmacy/patient?phone=771234567&pharmacyId=${pharmK.id}`);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.patient.totals.orders, 2);
+  assert.equal(r.json.patient.totals.collected, 5000);
+  step("pharmacy reminder + patient file OK");
+}
+
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");
