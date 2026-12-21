@@ -1515,6 +1515,18 @@ step("admin login + stats + slot validation + create doctor OK");
   assert.equal(r.status, 200);
   assert.ok("notifyProvider" in r.json.health.config && !("smsProvider" in r.json.health.config), "health config must expose notifyProvider only");
   step("WhatsApp-only: admin health exposes notifyProvider only");
+
+  // ---- §28 UI polish: single-row header + hamburger, emergency dot, search icons, delayed install bar ----
+  const homeRes5 = await fetch(BASE + "/");
+  const homeText5 = await homeRes5.text();
+  assert.equal(homeRes5.status, 200);
+  for (const marker of ['id="burgerBtn"', "toggleNavMenu", 'id="navLinks"', 'class="field-ico"', 'class="field-arrow"', 'placeholder="ابحث عن طبيب أو عيادة..."', "appearance:none", ".emergency .wrap{display:flex;gap:8px;align-items:flex-start", "deferredInstall && !installDismissed()", 'id="authBtn"', 'id="mineBtn"', 'id="favToggle"', 'id="q"', 'id="areaSelect"', 'id="dashBtn"']) {
+    assert.ok(homeText5.includes(marker), "homepage missing UI-polish marker: " + marker);
+  }
+  assert.ok(!homeText5.includes('placeholder="🔍'), "search emoji placeholder must be gone");
+  assert.equal((homeText5.match(/id="authBtn"/g) || []).length, 1, "authBtn must exist exactly once");
+  assert.equal((homeText5.match(/id="mineBtn"/g) || []).length, 1, "mineBtn must exist exactly once");
+  step("UI polish: hamburger header, emergency dot inline, SVG search icons, appearance-none select, delayed compact install bar");
 }
 
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");
