@@ -626,4 +626,127 @@ step("admin login + stats + slot validation + create doctor OK");
   step("SSR SEO pages for labs/pharmacies OK + sitemap includes them");
 }
 
+// 15) Phase G: professional admin — facility edit/reactivate, filtered lists, queues/health, resend, review moderation, phone blocklist, saved settings
+{
+  await login(adminPhone);
+  r = await call("GET", "/api/admin/doctors");
+  assert.equal(r.status, 200);
+  const gDoc = r.json.doctors.find((x) => x.id === doctor.id);
+  assert.ok(gDoc, "admin doctor list must include the test doctor");
+  const gFee = (gDoc.fee || 0) + 111;
+  r = await call("PATCH", `/api/admin/doctors/${doctor.id}`, { fee: gFee });
+  assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(r.json.doctor.fee, gFee);
+  r = await call("GET", `/api/doctors/${doctor.id}`);
+  assert.equal(r.json.doctor.fee, gFee, "edited fee must reflect publicly");
+  r = await call("PATCH", `/api/admin/doctors/${doctor.id}`, { fee: gDoc.fee });
+  assert.equal(r.status, 200);
+  r = await call("PATCH", `/api/admin/doctors/${doctor.id}/active`, { active: false });
+  assert.equal(r.status, 200);
+  r = await call("GET", "/api/admin/doctors");
+  const gOff = r.json.doctors.find((x) => x.id === doctor.id);
+  assert.ok(gOff && !gOff.active, "deactivated doctor must remain in admin list as inactive");
+  r = await call("GET", "/api/doctors?limit=100");
+  assert.ok(!r.json.doctors.some((x) => x.id === doctor.id), "deactivated doctor must vanish from public list");
+  r = await call("PATCH", `/api/admin/doctors/${doctor.id}/active`, { active: true });
+  assert.equal(r.status, 200); assert.ok(r.json.doctor.active);
+  step("admin facilities: full list incl. inactive, edit reflects publicly, reactivate works");
+
+  r = await call("GET", "/api/admin/appointments?q=771234567&status=completed&page=1&limit=5");
+  assert.equal(r.status, 200, JSON.stringify(r.json).slice(0, 200));
+  assert.ok(r.json.total >= 1 && r.json.pages >= 1 && r.json.appointments.every((a) => a.status === "completed"));
+  r = await call("GET", "/api/admin/appointments?from=bad-date&page=1");
+  assert.equal(r.status, 400);
+  r = await call("GET", "/api/admin/lab-orders?status=completed&page=1&limit=5");
+  assert.ok(r.json.orders.every((o) => o.status === "completed"));
+  step("admin lists: search + status/date filters + pagination OK, bad date rejected");
+
+  r = await call("GET", "/api/admin/queues");
+  assert.equal(r.status, 200);
+  assert.ok(Array.isArray(r.json.queues.pendingAppts) && Array.isArray(r.json.queues.labStale) && Array.isArray(r.json.queues.pharmStale));
+  assert.equal(typeof r.json.queues.notifications.failed, "number");
+  r = await call("GET", "/api/admin/health");
+  assert.equal(r.status, 200);
+  assert.ok("smsProvider" in r.json.health.config && "notifications" in r.json.health);
+  step("ops queues + system health endpoints OK");
+
+  r = await call("GET", "/api/admin/notifications?limit=20");
+  const queuedN = r.json.notifications.find((n) => n.status !== "sent");
+  assert.ok(queuedN, "need a queued/failed notification to resend");
+  r = await call("POST", `/api/admin/notifications/${queuedN.id}/resend`, {});
+  assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(r.json.notification.status, "queued");
+  r = await call("POST", "/api/admin/notifications/999999/resend", {});
+  assert.equal(r.status, 404);
+  step("notification resend OK (reset to queued), missing id 404");
+
+  r = await call("GET", "/api/admin/audit?q=doctor.update&page=1&limit=10");
+  assert.equal(r.status, 200);
+  assert.ok(r.json.entries.some((e) => e.action === "doctor.update"), "audit search must find doctor.update");
+  assert.ok(typeof r.json.total === "number" && r.json.pages >= 1);
+  step("audit log search + pagination OK");
+
+  const labsG2 = (await call("GET", "/api/labs")).json.labs;
+  const labG = labsG2[0];
+  const dateG = (await pickFreeSlot(doctor.id)).date;
+  cookie = "";
+  let labOrderG = null;
+  for (const s of labG.slots) {
+    r = await call("POST", "/api/lab-orders", { labId: labG.id, patientName: "مريض إشراف", phone: "771234567", date: dateG, slot: s, testIndexes: [0] });
+    if (r.status === 201) { labOrderG = r.json.order; break; }
+  }
+  assert.ok(labOrderG, "lab booking for moderation test");
+  await login(labG.phone);
+  r = await call("PATCH", `/api/lab-orders/${labOrderG.ref}/status`, { status: "confirmed" }); assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", `/api/lab-orders/${labOrderG.ref}/status`, { status: "completed" }); assert.equal(r.status, 200, JSON.stringify(r.json));
+  cookie = "";
+  r = await call("POST", `/api/labs/${labG.id}/reviews`, { patientName: "مريض إشراف", phone: "771234567", rating: 2, comment: "تعليق سيتم إخفاؤه", orderRef: labOrderG.ref });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const revId = r.json.review.id;
+  await login(adminPhone);
+  r = await call("PATCH", `/api/admin/reviews/lab/${revId}/hide`, { hidden: true });
+  assert.equal(r.status, 200); assert.equal(r.json.review.hidden, 1);
+  cookie = "";
+  r = await call("GET", `/api/labs/${labG.id}/reviews`);
+  assert.ok(!r.json.reviews.some((x) => x.id === revId), "hidden lab review must not appear publicly");
+  await login(adminPhone);
+  r = await call("PATCH", `/api/admin/reviews/lab/${revId}/hide`, { hidden: false });
+  assert.equal(r.status, 200);
+  cookie = "";
+  r = await call("GET", `/api/labs/${labG.id}/reviews`);
+  assert.ok(r.json.reviews.some((x) => x.id === revId), "unhidden lab review must reappear");
+  step("reviews moderation: hide removes publicly, unhide restores");
+
+  await login(adminPhone);
+  r = await call("POST", "/api/admin/blocked-phones", { phone: "779999888", reason: "اختبار حظر" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  cookie = "";
+  const slotB = await pickFreeSlot(doctor.id);
+  r = await call("POST", "/api/bookings/hold", { doctorId: doctor.id, date: slotB.date, slot: slotB.slot, phone: "779999888" });
+  assert.equal(r.status, 403, "blocked phone must not hold slots");
+  const labsG = (await call("GET", "/api/labs")).json.labs;
+  r = await call("POST", "/api/lab-orders", { labId: labsG[0].id, patientName: "محظور", phone: "779999888", date: slotB.date, slot: labsG[0].slots[0], testIndexes: [0] });
+  assert.equal(r.status, 403, "blocked phone must not order labs");
+  await login(adminPhone);
+  r = await call("DELETE", "/api/admin/blocked-phones/779999888");
+  assert.equal(r.status, 200);
+  r = await call("POST", "/api/bookings/hold", { doctorId: doctor.id, date: slotB.date, slot: slotB.slot, phone: "779999888" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  step("phone blocklist: hold + lab order blocked (403), unblock restores");
+
+  await login(adminPhone);
+  r = await call("POST", "/api/admin/settings", { commissionRate: 2 });
+  assert.equal(r.status, 400);
+  r = await call("POST", "/api/admin/settings", { commissionRate: 0.5 });
+  assert.equal(r.status, 200);
+  r = await call("GET", "/api/admin/finance");
+  assert.equal(r.json.rate, 0.5, "saved setting must become finance default");
+  r = await call("POST", "/api/admin/settings", { commissionRate: 0.05 });
+  assert.equal(r.status, 200);
+  step("saved commission setting OK (validates range, drives finance default)");
+
+  cookie = "";
+  r = await call("GET", "/api/admin/doctors");
+  assert.ok([401, 403].includes(r.status), "admin lists must require admin role");
+  step("admin endpoints reject unauthenticated access");
+}
+
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

@@ -135,6 +135,22 @@
   .admin-stats .stat{background:var(--teal-soft);border-radius:14px;padding:14px;text-align:center}
   .admin-stats .stat b{font-size:24px;display:block;color:var(--teal-dark)}
   .admin-stats .stat span{color:var(--muted);font-weight:700;font-size:13px}
+  .admin-tabs{display:flex;gap:8px;overflow-x:auto;padding:14px 0 4px;scrollbar-width:none}
+  .admin-tabs::-webkit-scrollbar{display:none}
+  .admin-tabs .chip{white-space:nowrap}
+  .adm-chart{display:flex;align-items:flex-end;gap:4px;height:150px;padding-top:10px}
+  .adm-col{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0}
+  .adm-bars{display:flex;align-items:flex-end;gap:2px;height:112px}
+  .adm-bar{width:10px;border-radius:4px 4px 0 0;background:#9fd8cb;min-height:3px}
+  .adm-bar.done{background:#0e7c6b}
+  .adm-bar-lab{font-size:10px;color:var(--muted);white-space:nowrap}
+  .queue-alert{border:1.5px solid #f0c98a;background:#fdf4e3;border-radius:14px;padding:12px 14px}
+  .queue-alert b{color:#8a5a12}
+  .badge-off{background:#fdecea!important;color:#b03a2e!important}
+  .badge-on{background:#e6f4ea!important;color:#137333!important}
+  .flt-row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;align-items:center}
+  .flt-row input,.flt-row select{border:1.5px solid var(--line);border-radius:12px;padding:10px;background:#fff}
+  .adm-pager{display:flex;gap:10px;align-items:center;margin:12px 0;flex-wrap:wrap}
   .form2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .form2 .full{grid-column:1/-1}
   @media(max-width:640px){.nav-links a.hide-sm{display:none}.form2{grid-template-columns:1fr}}
@@ -246,6 +262,23 @@
     </div>
     <div id="medResults"></div>
     <div class="grid" id="pharmGrid"><div class="meta" style="padding:20px"><span class="spin"></span> جارٍ تحميل الصيدليات…</div></div>
+  </section>
+
+  <section id="adminPanel" hidden>
+    <div class="sec-head"><div><h2>🛡️ لوحة الإدارة</h2><p>إدارة العمليات والمنشآت والتقارير المالية والتدقيق — كل ما يحتاجه المشرف في مكان واحد</p></div>
+    <button type="button" class="btn btn-sec btn-sm" onclick="closeAdmin()">← العودة للمتجر</button></div>
+    <div class="admin-tabs" id="adminTabs">
+      <button type="button" class="chip" data-atab="overview" onclick="admTab('overview')">📊 نظرة عامة</button>
+      <button type="button" class="chip" data-atab="appts" onclick="admTab('appts')">🗓️ الحجوزات</button>
+      <button type="button" class="chip" data-atab="laborders" onclick="admTab('laborders')">🧪 طلبات التحاليل</button>
+      <button type="button" class="chip" data-atab="pharmorders" onclick="admTab('pharmorders')">💊 طلبات الأدوية</button>
+      <button type="button" class="chip" data-atab="facilities" onclick="admTab('facilities')">🏥 المنشآت</button>
+      <button type="button" class="chip" data-atab="reviews" onclick="admTab('reviews')">⭐ التقييمات</button>
+      <button type="button" class="chip" data-atab="finance" onclick="admTab('finance')">🧾 المالية</button>
+      <button type="button" class="chip" data-atab="logs" onclick="admTab('logs')">📜 التدقيق والإشعارات</button>
+      <button type="button" class="chip" data-atab="blocked" onclick="admTab('blocked')">⛔ الحظر والانتظار</button>
+    </div>
+    <div id="adminTabBody"><p class="sub"><span class="spin"></span> جارٍ تحميل لوحة الإدارة…</p></div>
   </section>
 
   <section id="how">
@@ -733,7 +766,7 @@ function updateAuthUI(){
     const roleAr = me.role==="admin"?"مشرف":me.role==="doctor"?"طبيب":me.role==="lab"?"مختبر":me.role==="pharmacy"?"صيدلية":"مريض";
     b.textContent = "👤 " + (me.name||me.phone) + " ("+roleAr+") — خروج";
     b.classList.add("logged");
-    dash.textContent = me.role==="lab"?"🧪 لوحة المختبر":me.role==="pharmacy"?"💊 لوحة الصيدلية":"لوحتي";
+    dash.textContent = me.role==="admin"?"🛡️ لوحة الإدارة":me.role==="lab"?"🧪 لوحة المختبر":me.role==="pharmacy"?"💊 لوحة الصيدلية":"لوحتي";
     b.onclick = async () => { if(confirm("تسجيل الخروج؟")) { try{await post("/api/auth/logout",{});}catch(e){} me=null; updateAuthUI(); toast("تم الخروج"); } };
     dash.hidden = !(me.role==="doctor"||me.role==="admin"||me.role==="lab"||me.role==="pharmacy");
   } else {
@@ -875,6 +908,7 @@ window.savePharmProfile = async ev => {
 };
 window.openDashboard = async () => {
   if (!me || !["doctor","admin","lab","pharmacy"].includes(me.role)) { toast("هذه اللوحة للأطباء والمختبرات والصيدليات والإدارة — سجل الدخول أولاً"); openAuth(); return; }
+  if (me.role==="admin") { openAdmin(); return; }
   openModal('<p class="sub"><span class="spin"></span> جارٍ تحميل لوحتك…</p>', true);
   try {
     if (me.role==="doctor") {
@@ -966,104 +1000,6 @@ window.openDashboard = async () => {
         <div class="full"><label class="f">خدمات إضافية (افصل بفاصلة)</label><input name="services" value="${esc((pharm.services||[]).join("، "))}"></div>
         <div class="full"><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="pharmDelivery" ${pharm.delivery?"checked":""}> 🛵 أوفر توصيلاً منزلياً</label></div>
       </div><button class="btn btn-sm" type="submit" style="margin-top:12px">حفظ البيانات</button></form>`, true);
-    } else {
-      const [statsRes, apptsRes, metricsRes] = await Promise.all([api("/api/admin/stats"), api("/api/admin/appointments"), api("/api/admin/metrics?days=7").catch(()=>({metrics:null}))]);
-      const s = statsRes.stats;
-      const docs = (await api("/api/doctors")).doctors;
-      const labsAll = (await api("/api/labs")).labs;
-      const pharmAll = (await api("/api/pharmacies")).pharmacies;
-      const labOrdersAll = (await api("/api/admin/lab-orders").catch(()=>({orders:[]}))).orders || [];
-      const pharmOrdersAll = (await api("/api/admin/pharmacy-orders").catch(()=>({orders:[]}))).orders || [];
-      openModal(`
-        <h2>🛡️ لوحة الإدارة</h2>
-        <div class="admin-stats">
-          <div class="stat"><b>${s.doctors}</b><span>طبيب نشط</span></div>
-          <div class="stat"><b>${s.appointments}</b><span>كل الحجوزات</span></div>
-          <div class="stat"><b>${s.upcoming}</b><span>قادمة</span></div>
-          <div class="stat"><b>${s.pending}</b><span>بانتظار تأكيد العيادة</span></div>
-          <div class="stat"><b>${s.completed}</b><span>زيارات مكتملة</span></div>
-          <div class="stat"><b>${s.cancelled}</b><span>ملغية</span></div>
-          <div class="stat"><b>${s.labs||0}</b><span>مختبرات نشطة</span></div>
-          <div class="stat"><b>${s.pharmacies||0}</b><span>صيدليات نشطة</span></div>
-          <div class="stat"><b>${s.labOrders||0}</b><span>طلبات تحاليل</span></div>
-          <div class="stat"><b>${s.pharmacyOrders||0}</b><span>طلبات أدوية</span></div>
-        </div>
-        ${metricsRes.metrics ? `<h3 style="margin:18px 0 8px">📊 تحليلات آخر 7 أيام</h3>
-        <div class="admin-stats">
-          <div class="stat"><b>${fmt(metricsRes.metrics.revenueCollected||0)}</b><span>إيرادات محصّلة (ر.ي)</span></div>
-          <div class="stat"><b>${metricsRes.metrics.paidCount||0}</b><span>حجز مدفوع</span></div>
-          <div class="stat"><b>${metricsRes.metrics.noShowCandidates||0}</b><span>مواعيد فائتة محتملة</span></div>
-        </div>
-        <div style="margin-top:10px">${(metricsRes.metrics.days||[]).map(d=>`<div class="meta">${esc(d.date)} — حجوزات: <b>${d.bookings}</b> • مكتملة: ${d.completed} • ملغية: ${d.cancelled}</div>`).join("")}</div>
-        ${(metricsRes.metrics.topDoctors||[]).length?`<div class="meta" style="margin-top:6px">🏆 الأكثر حجزاً: ${metricsRes.metrics.topDoctors.map(x=>esc(x.name)+" ("+x.bookings+")").join("، ")}</div>`:""}` : ""}
-        <h3 style="margin:16px 0 4px">➕ إضافة طبيب جديد</h3>
-        <form onsubmit="submitDoctor(event)" class="form2">
-          <div><label class="f">الاسم</label><input name="name" required placeholder="د. ..."></div>
-          <div><label class="f">التخصص</label><input name="spec" required placeholder="طب أطفال"></div>
-          <div><label class="f">العيادة</label><input name="clinic" required></div>
-          <div><label class="f">المديرية</label><select name="area"><option>المنصورة</option><option>خورمكسر</option><option>المعلا</option><option>كريتر</option><option>الشيخ عثمان</option><option>دار سعد</option><option>البريقة</option><option>التواهي</option></select></div>
-          <div><label class="f">الجنس</label><select name="gender"><option value="m">طبيب</option><option value="f">طبيبة</option></select></div>
-          <div><label class="f">جوال/واتساب العيادة</label><input name="phone" inputmode="tel" placeholder="7xxxxxxxx"></div>
-          <div><label class="f">الكشفية (ر.ي)</label><input name="fee" type="number" min="0" required></div>
-          <div><label class="f">سنوات الخبرة</label><input name="exp" type="number" min="0" value="5"></div>
-          <div class="full"><label class="f">الأوقات (افصل بفاصلة)</label><input name="slots" value="09:00 ص, 10:00 ص, 04:00 م, 05:00 م"></div>
-          <div class="full"><label class="f">العنوان التفصيلي وساعات الدوام (اختياري)</label><input name="address" placeholder="الحي — الشارع — علامة مميزة"></div>
-          <div class="full" style="display:flex;gap:18px;flex-wrap:wrap"><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="teleVideo"> 📹 فيديو عن بُعد</label><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="telePhone"> 📞 هاتف عن بُعد</label></div>
-          <div class="full"><button class="btn" type="submit">إضافة الطبيب</button></div>
-        </form>
-        <h3 style="margin:20px 0 8px">الأطباء (${docs.length} نشطون)</h3>
-        ${docs.map(d=>`<div class="appt"><div class="row"><b>${esc(d.name)}</b><span>${esc(d.spec)} — ${esc(d.area)}</span><span class="meta">${esc(d.phone||"بدون جوال")}</span></div>
-          <div class="acts"><button class="btn btn-sm btn-danger" onclick="toggleActive(${d.id},false)">إيقاف الظهور</button></div></div>`).join("")}
-        <h3 style="margin:20px 0 8px">🧪 المختبرات (${labsAll.length} نشطة) — إضافة مختبر</h3>
-        <form onsubmit="submitLabAdmin(event)" class="form2">
-          <div><label class="f">اسم المختبر</label><input name="name" required placeholder="مختبر ..."></div>
-          <div><label class="f">المديرية</label><select name="area"><option>المنصورة</option><option>خورمكسر</option><option>المعلا</option><option>كريتر</option><option>الشيخ عثمان</option><option>دار سعد</option><option>البريقة</option><option>التواهي</option></select></div>
-          <div><label class="f">جوال المختبر (دخول اللوحة)</label><input name="phone" inputmode="tel" placeholder="7xxxxxxxx"></div>
-          <div><label class="f">ساعات العمل</label><input name="hours" placeholder="8ص – 8م"></div>
-          <div class="full"><label class="f">الفحوصات — سطر لكل فحص: الاسم,السعر,1 إن كان صياماً مطلوباً</label><textarea name="tests" rows="3" placeholder="صورة دم كاملة,6000,0&#10;سكر صائم,2500,1"></textarea></div>
-          <div class="full"><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="homeCollection"> 🏠 سحب منزلي متوفر</label></div>
-          <div class="full"><button class="btn" type="submit">إضافة المختبر</button></div>
-        </form>
-        ${labsAll.map(l=>`<div class="appt"><div class="row"><b>🧪 ${esc(l.name)}</b><span>${esc(l.area)}</span><span class="meta">${esc(l.phone||"بدون جوال")} • ${(l.tests||[]).length} فحصاً</span></div><div class="acts"><button type="button" class="btn btn-sm btn-danger" onclick="toggleLabActive(${l.id},false)">إيقاف الظهور</button></div></div>`).join("")}
-        <h3 style="margin:20px 0 8px">💊 الصيدليات (${pharmAll.length} نشطة) — إضافة صيدلية</h3>
-        <form onsubmit="submitPharmAdmin(event)" class="form2">
-          <div><label class="f">اسم الصيدلية</label><input name="name" required placeholder="صيدلية ..."></div>
-          <div><label class="f">المديرية</label><select name="area"><option>المنصورة</option><option>خورمكسر</option><option>المعلا</option><option>كريتر</option><option>الشيخ عثمان</option><option>دار سعد</option><option>البريقة</option><option>التواهي</option></select></div>
-          <div><label class="f">جوال الصيدلية (دخول اللوحة)</label><input name="phone" inputmode="tel" placeholder="7xxxxxxxx"></div>
-          <div><label class="f">ساعات العمل</label><input name="hours" placeholder="8ص – 11م"></div>
-          <div><label class="f">رسوم التوصيل (ر.ي)</label><input name="deliveryFee" type="number" min="0" value="1500"></div>
-          <div><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800;margin-top:26px"><input type="checkbox" name="delivery" checked> 🛵 توصيل منزلي</label></div>
-          <div class="full"><button class="btn" type="submit">إضافة الصيدلية</button></div>
-        </form>
-        ${pharmAll.map(ph=>`<div class="appt"><div class="row"><b>💊 ${esc(ph.name)}</b><span>${esc(ph.area)}</span><span class="meta">${esc(ph.phone||"بدون جوال")}</span></div><div class="acts"><button type="button" class="btn btn-sm btn-danger" onclick="togglePharmActive(${ph.id},false)">إيقاف الظهور</button></div></div>`).join("")}
-        ${labOrdersAll.length?`<h3 style="margin:20px 0 8px">🧪 أحدث طلبات التحاليل</h3>`+labOrdersAll.slice(0,15).map(o=>`<div class="appt"><div class="row"><b>${esc(o.ref)}</b><span>${esc(o.labName||"")}</span><span class="meta">${esc(o.patient_name)} • ${esc(o.date)} ${esc(o.slot)}</span><span class="status st-pending">${LAB_STATUS_AR[o.status]||esc(o.status)}</span></div></div>`).join(""):""}
-        ${pharmOrdersAll.length?`<h3 style="margin:20px 0 8px">💊 أحدث طلبات الأدوية</h3>`+pharmOrdersAll.slice(0,15).map(o=>`<div class="appt"><div class="row"><b>${esc(o.ref)}</b><span>${esc(o.pharmacyName||"")}</span><span class="meta">${esc(o.patient_name)}</span><span class="status st-pending">${PHARM_STATUS_AR[o.status]||esc(o.status)}</span></div></div>`).join(""):""}
-        <h3 style="margin:20px 0 8px">🧾 التقارير المالية والعمولات</h3>
-        <div class="sub">الإجمالي المحصّل فعلياً: حجوزات مدفوعة + تحاليل مكتملة + طلبات مُسلَّمة. العمولة الافتراضية 5% ما لم تُضبط COMMISSION_RATE في الخادم.</div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
-          <input type="date" id="finFrom" style="flex:1;min-width:140px;border:1.5px solid var(--line);border-radius:12px;padding:10px" aria-label="من تاريخ">
-          <input type="date" id="finTo" style="flex:1;min-width:140px;border:1.5px solid var(--line);border-radius:12px;padding:10px" aria-label="إلى تاريخ">
-          <input type="number" id="finRate" step="0.01" min="0" max="0.5" value="0.05" style="width:130px;border:1.5px solid var(--line);border-radius:12px;padding:10px" aria-label="نسبة العمولة">
-          <button type="button" class="btn btn-sm" onclick="loadFinance()">عرض التقرير</button>
-          <a class="btn btn-sm btn-sec" id="finCsvLink" href="/api/admin/finance?format=csv">⬇️ تنزيل CSV</a>
-        </div>
-        <div class="err" id="finErr"></div>
-        <div id="finOut"><p class="sub">اختر النطاق ثم «عرض التقرير» — اترك التاريخين فارغين لكل الفترة.</p></div>
-        <h3 style="margin:20px 0 8px">🛡️ سجل التدقيق (من فعل ماذا ومتى)</h3>
-        <div id="auditList"><p class="sub">جارٍ التحميل…</p></div>
-        <h3 style="margin:20px 0 8px">🔔 سجل الإشعارات (الأحدث)</h3>
-        <div id="notifList"><p class="sub">جارٍ التحميل…</p></div>
-        <h3 style="margin:20px 0 8px">أحدث الحجوزات</h3>
-        ${apptsRes.appointments.slice(0,30).map(a=>apptRow(a,true)).join("") || '<p class="sub">لا حجوزات بعد</p>'}
-      `, true);
-      api("/api/admin/audit?limit=20").then(res=>{
-        const el=$("#auditList"); if(!el) return;
-        el.innerHTML = res.entries.length ? res.entries.map(n=>`<div class="appt"><div class="row"><b>${esc(n.action)}</b> <span class="meta">${esc(n.actor_role||"")} ${esc(n.actor_phone||"")}</span> <span class="meta">${esc(n.entity_type)} ${esc(n.entity_id||"")}</span></div><div class="meta">${esc(n.detail||"")} • ${esc((n.created_at||"").replace("T"," "))}</div></div>`).join("") : '<p class="sub">لا إجراءات مسجلة بعد</p>';
-      }).catch(()=>{});
-      api("/api/admin/notifications?limit=15").then(res=>{
-        const el=$("#notifList"); if(!el) return;
-        el.innerHTML = res.notifications.length ? res.notifications.map(n=>`<div class="appt"><div class="row"><b>#${n.id}</b> <span>${esc(n.channel)}</span> <span class="meta">${esc(n.recipient)}</span> <span class="status ${n.status==="sent"?"st-confirmed":n.status==="failed"?"st-cancelled":"st-pending"}">${esc(n.status)} • محاولات: ${n.attempts}</span></div><div class="meta">${esc(n.appointment_ref||"—")} • ${esc(n.kind||"")} • ${esc((n.message||"").slice(0,110))}</div></div>`).join("") : '<p class="sub">لا إشعارات بعد</p>';
-      }).catch(()=>{});
     }
   } catch(e){ openModal(`<h2>لوحة التحكم</h2><p class="sub">${esc(e.message)}</p>`); }
 };
@@ -1103,6 +1039,8 @@ const LAB_STATUS_AR = {pending:"بانتظار تأكيد المختبر", confi
 const SAMPLE_AR = {received:"🧪 تم استلام العينة", in_analysis:"🔬 العينة قيد التحليل", ready:"📄 التقرير جاهز"};
 const PHARM_STATUS_AR = {pending:"بانتظار مراجعة الصيدلية", confirmed:"مؤكد — بانتظار التجهيز", preparing:"جارٍ التجهيز", delivered:"تم التسليم ✓", cancelled:"ملغي"};
 window.switchTab = view => {
+  window._lastView = view;
+  const ap = $("#adminPanel"); if (ap && !ap.hidden) ap.hidden = true;
   const doc = view==="doctors";
   $("#specialties").hidden = !doc; $("#doctors").hidden = !doc;
   $("#labsSection").hidden = view!=="labs"; $("#pharmSection").hidden = view!=="pharmacies";
@@ -1493,6 +1431,578 @@ window.removeFamily = async id => {
   try { await del("/api/me/family/"+id); toast("تم حذف الفرد"); openMine(); loadFamilyNames(); }
   catch(e){ toast(e.message); }
 };
+
+// -------------------------------------------------- Phase G: admin console
+const ADM = {
+  tab: "overview", days: 14,
+  appt: { page: 1, q: "", status: "", doctorId: "", from: "", to: "" },
+  labO: { page: 1, q: "", status: "", labId: "", from: "", to: "" },
+  pharmO: { page: 1, q: "", status: "", pharmacyId: "", from: "", to: "" },
+  fac: { kind: "doctors", q: "", showAdd: false },
+  rev: { page: 1, q: "", kind: "" },
+  audit: { page: 1, q: "" },
+  notif: { status: "", ref: "" },
+  fin: { from: "", to: "", rate: "" },
+  cache: { doctors: [], labs: [], pharmacies: [] },
+};
+const ADM_AREAS = ["المنصورة", "خورمكسر", "المعلا", "كريتر", "الشيخ عثمان", "دار سعد", "البريقة", "التواهي"];
+const ADM_DAYS = ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
+const ADM_KEY = { appts: "appt", laborders: "labO", pharmorders: "pharmO" };
+const admOn = (x) => x.active === 1 || x.active === true;
+const admOpts = (list, cur) => list.map(([v, l]) => `<option value="${esc(String(v))}" ${String(cur) === String(v) ? "selected" : ""}>${esc(l)}</option>`).join("");
+function admPager(page, pages, total, fn) {
+  return `<div class="adm-pager"><button type="button" class="btn btn-sm btn-sec" ${page <= 1 ? "disabled" : ""} onclick="${fn}(${page - 1})">→ السابق</button><span class="meta">صفحة ${page} من ${pages} • المجموع ${total}</span><button type="button" class="btn btn-sm btn-sec" ${page >= pages ? "disabled" : ""} onclick="${fn}(${page + 1})">التالي ←</button></div>`;
+}
+async function admEnsureFacilities() {
+  if (!ADM.cache.doctors.length) ADM.cache.doctors = (await api("/api/admin/doctors")).doctors || [];
+  if (!ADM.cache.labs.length) ADM.cache.labs = (await api("/api/admin/labs")).labs || [];
+  if (!ADM.cache.pharmacies.length) ADM.cache.pharmacies = (await api("/api/admin/pharmacies")).pharmacies || [];
+}
+
+window.openAdmin = async () => {
+  const panel = $("#adminPanel");
+  const wasHidden = panel.hidden;
+  ["#specialties", "#doctors", "#labsSection", "#pharmSection", "#how"].forEach((s) => { const el = $(s); if (el) el.hidden = true; });
+  panel.hidden = false;
+  if (wasHidden) window.scrollTo({ top: 0, behavior: "smooth" });
+  admTab(ADM.tab || "overview");
+};
+window.closeAdmin = () => {
+  $("#adminPanel").hidden = true;
+  switchTab(window._lastView || "doctors");
+};
+window.admTab = async (t) => {
+  ADM.tab = t;
+  document.querySelectorAll("#adminTabs .chip").forEach((c) => c.classList.toggle("active", c.dataset.atab === t));
+  const body = $("#adminTabBody");
+  body.innerHTML = '<p class="sub"><span class="spin"></span> جارٍ التحميل…</p>';
+  try {
+    if (t === "overview") await admOverview(body);
+    else if (t === "appts") await admAppts(body);
+    else if (t === "laborders") await admLabOrders(body);
+    else if (t === "pharmorders") await admPharmOrders(body);
+    else if (t === "facilities") await admFacilities(body);
+    else if (t === "reviews") await admReviews(body);
+    else if (t === "finance") await admFinanceTab(body);
+    else if (t === "logs") await admLogs(body);
+    else if (t === "blocked") await admBlocked(body);
+  } catch (e) { body.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+};
+window.admGo = (tab, field, value) => {
+  const k = ADM_KEY[tab];
+  if (k && field) { ADM[k][field] = value; ADM[k].page = 1; }
+  admTab(tab);
+};
+window.admSetDays = (n) => { ADM.days = n; admTab("overview"); };
+
+// ---------------------------------------------------------------- overview
+async function admOverview(body) {
+  const [st, mt, qu, hl] = await Promise.all([
+    api("/api/admin/stats"),
+    api("/api/admin/metrics?days=" + ADM.days).catch(() => ({ metrics: null })),
+    api("/api/admin/queues").catch(() => ({ queues: null })),
+    api("/api/admin/health").catch(() => ({ health: null })),
+  ]);
+  const s = st.stats, m = mt.metrics, q = qu.queues, h = hl.health;
+  const card = (v, l) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
+  let chart = '<p class="sub">لا بيانات كافية بعد</p>';
+  if (m && m.days) {
+    const max = Math.max(1, ...m.days.map((d) => Math.max(d.bookings, d.completed, d.cancelled)));
+    chart = `<div class="adm-chart">${m.days.map((d) => `<div class="adm-col" title="${esc(d.date)} — جديدة ${d.bookings} • مكتملة ${d.completed} • ملغية ${d.cancelled}"><div class="adm-bars"><div class="adm-bar" style="height:${Math.max(3, Math.round(d.bookings / max * 108))}px"></div><div class="adm-bar done" style="height:${Math.max(3, Math.round(d.completed / max * 108))}px"></div></div><div class="adm-bar-lab">${esc(d.date.slice(5))}</div></div>`).join("")}</div>
+    <div class="meta">🟩 فاتح: حجوزات جديدة &nbsp;•&nbsp; 🟩 غامق: مكتملة (حسب يوم الإنشاء) — مرّر فوق أي يوم للتفاصيل</div>`;
+  }
+  const warns = [];
+  if (h) {
+    const c = h.config;
+    if (!c.smsProvider) warns.push("مزود SMS/WhatsApp غير مضبوط (NOTIFY_WEBHOOK_URL) — الإشعارات تُحفظ في الطابور ولن تصل فعلياً");
+    if (c.production && !c.payments) warns.push("بوابة الدفع الإلكتروني غير مفعّلة (PAYMENT_WEBHOOK_URL)");
+    if (c.production && !c.paymentSecret) warns.push("سر ويبهوك الدفع مفقود — الدفع الإلكتروني سيُرفض في الإنتاج");
+    if (c.production && !c.actionLinkSecret) warns.push("سر روابط الإلغاء مفقود — روابط الإلغاء من SMS معطّلة في الإنتاج");
+    if (!c.appBaseUrl) warns.push("APP_BASE_URL غير مضبوط — روابط SMS قد تُبنى على localhost بدل نطاقك");
+    if (h.notifications.failed > 0) warns.push(`${h.notifications.failed} إشعار فاشل التسليم — راجع تبويب «التدقيق والإشعارات»`);
+  }
+  const qList = (rows, render) => rows && rows.length ? `<div style="margin-top:8px">${rows.slice(0, 5).map(render).join("")}</div>` : '<div class="meta" style="margin-top:6px">لا شيء عالق ✓</div>';
+  const queueCards = q ? `
+    <h3 style="margin:20px 0 8px">🚨 مهام تحتاج متابعة</h3>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
+      <div class="queue-alert"><b>⏳ حجوزات بانتظار تأكيد العيادة منذ أكثر من ساعتين (${q.pendingAppts.length})</b>
+        ${qList(q.pendingAppts, (a) => `<div class="meta">${esc(a.ref)} • ${esc(a.doctor_name || "")} • ${esc(a.patient_name)} (${esc(a.phone)}) • منذ ${esc((a.created_at || "").replace("T", " ").slice(0, 16))}</div>`)}
+        <button type="button" class="btn btn-sm btn-sec" style="margin-top:8px" onclick="admGo('appts','status','pending')">عرض الكل بالفلتر</button></div>
+      <div class="queue-alert"><b>🧪 طلبات تحاليل عالقة منذ أكثر من 24 ساعة (${q.labStale.length})</b>
+        ${qList(q.labStale, (o) => `<div class="meta">${esc(o.ref)} • ${esc(o.lab_name || "")} • ${esc(o.patient_name)} • ${esc(o.status)}${o.sample_status ? " • " + esc(SAMPLE_AR[o.sample_status] || o.sample_status) : ""}</div>`)}
+        <button type="button" class="btn btn-sm btn-sec" style="margin-top:8px" onclick="admTab('laborders')">عرض طلبات التحاليل</button></div>
+      <div class="queue-alert"><b>💊 طلبات أدوية بانتظار الصيدلية منذ أكثر من ساعتين (${q.pharmStale.length})</b>
+        ${qList(q.pharmStale, (o) => `<div class="meta">${esc(o.ref)} • ${esc(o.pharmacy_name || "")} • ${esc(o.patient_name)} (${esc(o.phone)})</div>`)}
+        <button type="button" class="btn btn-sm btn-sec" style="margin-top:8px" onclick="admGo('pharmorders','status','pending')">عرض الكل بالفلتر</button></div>
+    </div>` : "";
+  body.innerHTML = `
+    <div class="admin-stats">
+      ${card(s.today, "حجوزات اليوم")}${card(s.pending, "بانتظار تأكيد العيادة")}${card(s.upcoming, "قادمة")}${card(s.paid, "مدفوع (عيادة/إلكتروني)")}
+      ${card(s.completed, "مكتملة")}${card(s.cancelled, "ملغية")}${card(s.appointments, "كل الحجوزات")}
+      ${card(s.doctors, "أطباء نشطون")}${card(s.labs, "مختبرات نشطة")}${card(s.pharmacies, "صيدليات نشطة")}
+      ${card(s.labOrders, "طلبات تحاليل")}${card(s.pharmacyOrders, "طلبات أدوية")}${card(s.reviews, "تقييمات المرضى")}${card(s.waitlistWaiting, "بقائمة الانتظار")}
+    </div>
+    ${m ? `<h3 style="margin:18px 0 4px">📈 نشاط آخر ${ADM.days} يوم</h3>
+    <div class="flt-row">${[7, 14, 30].map((n) => `<button type="button" class="chip ${ADM.days === n ? "active" : ""}" onclick="admSetDays(${n})">${n} أيام</button>`).join("")}</div>
+    ${chart}
+    <div class="admin-stats" style="margin-top:10px">
+      ${card(fmt(m.revenueCollected || 0), "إيرادات محصّلة (ر.ي)")}${card(m.paidCount || 0, "حجز مدفوع")}${card(m.noShowCandidates || 0, "مواعيد فائتة محتملة")}
+    </div>
+    ${(m.topDoctors || []).length ? `<div class="meta">🏆 الأكثر حجزاً: ${m.topDoctors.map((x) => esc(x.name) + " (" + x.bookings + ")").join("، ")}</div>` : ""}` : ""}
+    ${queueCards}
+    <h3 style="margin:20px 0 8px">🩺 صحة النظام والتهيئة</h3>
+    ${h ? (warns.length ? `<div class="queue-alert">${warns.map((w) => `<div>⚠️ ${esc(w)}</div>`).join("")}</div>` : '<div class="meta">✅ كل الأنظمة والإعدادات الأساسية مضبوطة</div>')
+      + `<div class="meta" style="margin-top:8px">الإشعارات: مرسلة ${h.notifications.sent} • بالطابور ${h.notifications.queued} • فاشلة ${h.notifications.failed} &nbsp;•&nbsp; حجم قاعدة البيانات ${h.dbSizeMb} MB &nbsp;•&nbsp; مدة التشغيل ${Math.round(h.uptimeSec / 3600)} ساعة &nbsp;•&nbsp; العمولة الحالية ${Math.round(parseFloat(h.commissionRate) * 1000) / 10}% (${esc(h.commissionSource === "saved" ? "محفوظة من اللوحة" : h.commissionSource === "env" ? "من متغير البيئة" : "الافتراضية")})</div>` : '<p class="sub">تعذر قراءة حالة النظام</p>'}
+    <h3 style="margin:20px 0 8px">⚡ إجراءات سريعة</h3>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn btn-sm" onclick="admGoFacAdd('doctors')">➕ إضافة طبيب</button>
+      <button type="button" class="btn btn-sm btn-sec" onclick="admGoFacAdd('labs')">➕ إضافة مختبر</button>
+      <button type="button" class="btn btn-sm btn-sec" onclick="admGoFacAdd('pharmacies')">➕ إضافة صيدلية</button>
+      <button type="button" class="btn btn-sm btn-sec" onclick="admTab('finance')">🧾 التقرير المالي</button>
+      <button type="button" class="btn btn-sm btn-sec" onclick="admTab('blocked')">⛔ الأرقام المحظورة</button>
+    </div>`;
+}
+
+// ---------------------------------------------------------------- appointments
+async function admAppts(body) {
+  await admEnsureFacilities();
+  const st = ADM.appt;
+  const qs = new URLSearchParams({ page: String(st.page), limit: "25" });
+  if (st.q) qs.set("q", st.q);
+  if (st.status) qs.set("status", st.status);
+  if (st.doctorId) qs.set("doctorId", st.doctorId);
+  if (st.from) qs.set("from", st.from);
+  if (st.to) qs.set("to", st.to);
+  const d = await api("/api/admin/appointments?" + qs.toString());
+  const statusOpts = [["", "كل الحالات"], ["pending", "بانتظار التأكيد"], ["confirmed", "مؤكد"], ["completed", "مكتمل"], ["cancelled", "ملغي"]];
+  body.innerHTML = `
+    <h3>🗓️ كل الحجوزات (${d.total})</h3>
+    <div class="flt-row">
+      <input id="admApptQ" type="search" placeholder="بحث: مرجع، اسم المريض، أو رقم الجوال…" value="${esc(st.q)}" style="flex:2;min-width:200px" onkeydown="if(event.key==='Enter'){event.preventDefault();admApptSearch();}">
+      <select id="admApptStatus" aria-label="الحالة">${admOpts(statusOpts, st.status)}</select>
+      <select id="admApptDoctor" aria-label="الطبيب"><option value="">كل الأطباء</option>${ADM.cache.doctors.map((x) => `<option value="${x.id}" ${String(st.doctorId) === String(x.id) ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
+      <input id="admApptFrom" type="date" value="${esc(st.from)}" aria-label="من">
+      <input id="admApptTo" type="date" value="${esc(st.to)}" aria-label="إلى">
+      <button type="button" class="btn btn-sm" onclick="admApptSearch()">🔍 بحث</button>
+      <button type="button" class="btn btn-sm btn-sec" onclick="admApptReset()">إعادة تعيين</button>
+    </div>
+    ${d.appointments.length ? d.appointments.map((a) => apptRow(a, true)).join("") : '<p class="sub">لا حجوزات مطابقة للفلتر</p>'}
+    ${admPager(d.page, d.pages, d.total, "admApptPage")}`;
+}
+window.admApptSearch = () => { ADM.appt = { page: 1, q: ($("#admApptQ") || {}).value || "", status: ($("#admApptStatus") || {}).value || "", doctorId: ($("#admApptDoctor") || {}).value || "", from: ($("#admApptFrom") || {}).value || "", to: ($("#admApptTo") || {}).value || "" }; admTab("appts"); };
+window.admApptPage = (p) => { ADM.appt.page = p; admTab("appts"); };
+window.admApptReset = () => { ADM.appt = { page: 1, q: "", status: "", doctorId: "", from: "", to: "" }; admTab("appts"); };
+
+// ---------------------------------------------------------------- lab orders
+function admLabRow(o) {
+  const tests = (o.tests || []).map((t) => esc(t.name)).join("، ");
+  return `<div class="appt"><div class="row"><b>${esc(o.ref)}</b><span>🧪 ${esc(o.labName || "")}</span><span class="status st-${esc(o.status)}">${LAB_STATUS_AR[o.status] || esc(o.status)}</span></div>
+  <div class="meta">👤 ${esc(o.patient_name)} • 📱 ${esc(o.phone)} • 📅 ${esc(o.date)} ${esc(o.slot)}${o.homeCollection ? " • 🏠 سحب منزلي" : ""}<br>الفحوصات: ${tests} • المجموع ${fmt(o.total || 0)} ر.ي${o.sample_status ? `<br>${SAMPLE_AR[o.sample_status] || esc(o.sample_status)}` : ""}</div>
+  ${["pending", "confirmed"].includes(o.status) ? `<div class="acts"><button type="button" class="btn btn-sm btn-danger" onclick="admSetLabStatus('${esc(o.ref)}','cancelled')">إلغاء الطلب</button></div>` : ""}</div>`;
+}
+window.admSetLabStatus = async (ref, status) => {
+  if (!confirm("إلغاء طلب التحاليل هذا؟ سيصل المريض إشعار بالإلغاء.")) return;
+  try { await patch("/api/lab-orders/" + ref + "/status", { status }); toast("تم إلغاء الطلب"); admTab(ADM.tab); }
+  catch (e) { toast(e.message); }
+};
+async function admLabOrders(body) {
+  await admEnsureFacilities();
+  const st = ADM.labO;
+  const qs = new URLSearchParams({ page: String(st.page), limit: "25" });
+  if (st.q) qs.set("q", st.q);
+  if (st.status) qs.set("status", st.status);
+  if (st.labId) qs.set("labId", st.labId);
+  if (st.from) qs.set("from", st.from);
+  if (st.to) qs.set("to", st.to);
+  const d = await api("/api/admin/lab-orders?" + qs.toString());
+  const statusOpts = [["", "كل الحالات"], ...Object.entries(LAB_STATUS_AR)];
+  body.innerHTML = `
+    <h3>🧪 طلبات التحاليل (${d.total})</h3>
+    <div class="flt-row">
+      <input id="admLabQ" type="search" placeholder="بحث: مرجع، اسم، جوال…" value="${esc(st.q)}" style="flex:2;min-width:200px" onkeydown="if(event.key==='Enter'){event.preventDefault();admLabSearch();}">
+      <select id="admLabStatus" aria-label="الحالة">${admOpts(statusOpts, st.status)}</select>
+      <select id="admLabSel" aria-label="المختبر"><option value="">كل المختبرات</option>${ADM.cache.labs.map((x) => `<option value="${x.id}" ${String(st.labId) === String(x.id) ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
+      <input id="admLabFrom" type="date" value="${esc(st.from)}" aria-label="من"><input id="admLabTo" type="date" value="${esc(st.to)}" aria-label="إلى">
+      <button type="button" class="btn btn-sm" onclick="admLabSearch()">🔍 بحث</button>
+      <button type="button" class="btn btn-sm btn-sec" onclick="admLabReset()">إعادة تعيين</button>
+    </div>
+    ${d.orders.length ? d.orders.map(admLabRow).join("") : '<p class="sub">لا طلبات مطابقة</p>'}
+    ${admPager(d.page, d.pages, d.total, "admLabPage")}`;
+}
+window.admLabSearch = () => { ADM.labO = { page: 1, q: ($("#admLabQ") || {}).value || "", status: ($("#admLabStatus") || {}).value || "", labId: ($("#admLabSel") || {}).value || "", from: ($("#admLabFrom") || {}).value || "", to: ($("#admLabTo") || {}).value || "" }; admTab("laborders"); };
+window.admLabPage = (p) => { ADM.labO.page = p; admTab("laborders"); };
+window.admLabReset = () => { ADM.labO = { page: 1, q: "", status: "", labId: "", from: "", to: "" }; admTab("laborders"); };
+
+// ---------------------------------------------------------------- pharmacy orders
+function admPharmRow(o) {
+  return `<div class="appt"><div class="row"><b>${esc(o.ref)}</b><span>💊 ${esc(o.pharmacyName || "")}</span><span class="status st-${esc(o.status)}">${PHARM_STATUS_AR[o.status] || esc(o.status)}</span></div>
+  <div class="meta">👤 ${esc(o.patient_name)} • 📱 ${esc(o.phone)} • ${o.delivery_method === "delivery" ? "🛵 توصيل منزلي" : "🏬 استلام من الفرع"}${o.hasPrescription ? " • 📎 بوصفة مرفقة" : ""}<br>الأدوية: ${esc(o.meds || "")}<br>المجموع: ${o.total ? fmt(o.total) + " ر.ي" : "يحدده الصيدلي عند التأكيد"}</div>
+  ${["pending", "confirmed", "preparing"].includes(o.status) ? `<div class="acts"><button type="button" class="btn btn-sm btn-danger" onclick="admSetPharmStatus('${esc(o.ref)}','cancelled')">إلغاء الطلب</button></div>` : ""}</div>`;
+}
+window.admSetPharmStatus = async (ref, status) => {
+  if (!confirm("إلغاء طلب الدواء هذا؟ سيصل المريض إشعار بالإلغاء.")) return;
+  try { await patch("/api/pharmacy-orders/" + ref + "/status", { status }); toast("تم إلغاء الطلب"); admTab(ADM.tab); }
+  catch (e) { toast(e.message); }
+};
+async function admPharmOrders(body) {
+  await admEnsureFacilities();
+  const st = ADM.pharmO;
+  const qs = new URLSearchParams({ page: String(st.page), limit: "25" });
+  if (st.q) qs.set("q", st.q);
+  if (st.status) qs.set("status", st.status);
+  if (st.pharmacyId) qs.set("pharmacyId", st.pharmacyId);
+  if (st.from) qs.set("from", st.from);
+  if (st.to) qs.set("to", st.to);
+  const d = await api("/api/admin/pharmacy-orders?" + qs.toString());
+  const statusOpts = [["", "كل الحالات"], ...Object.entries(PHARM_STATUS_AR)];
+  body.innerHTML = `
+    <h3>💊 طلبات الأدوية (${d.total})</h3>
+    <div class="flt-row">
+      <input id="admPhQ" type="search" placeholder="بحث: مرجع، اسم، جوال…" value="${esc(st.q)}" style="flex:2;min-width:200px" onkeydown="if(event.key==='Enter'){event.preventDefault();admPhSearch();}">
+      <select id="admPhStatus" aria-label="الحالة">${admOpts(statusOpts, st.status)}</select>
+      <select id="admPhSel" aria-label="الصيدلية"><option value="">كل الصيدليات</option>${ADM.cache.pharmacies.map((x) => `<option value="${x.id}" ${String(st.pharmacyId) === String(x.id) ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
+      <input id="admPhFrom" type="date" value="${esc(st.from)}" aria-label="من"><input id="admPhTo" type="date" value="${esc(st.to)}" aria-label="إلى">
+      <button type="button" class="btn btn-sm" onclick="admPhSearch()">🔍 بحث</button>
+      <button type="button" class="btn btn-sm btn-sec" onclick="admPhReset()">إعادة تعيين</button>
+    </div>
+    ${d.orders.length ? d.orders.map(admPharmRow).join("") : '<p class="sub">لا طلبات مطابقة</p>'}
+    ${admPager(d.page, d.pages, d.total, "admPhPage")}`;
+}
+window.admPhSearch = () => { ADM.pharmO = { page: 1, q: ($("#admPhQ") || {}).value || "", status: ($("#admPhStatus") || {}).value || "", pharmacyId: ($("#admPhSel") || {}).value || "", from: ($("#admPhFrom") || {}).value || "", to: ($("#admPhTo") || {}).value || "" }; admTab("pharmorders"); };
+window.admPhPage = (p) => { ADM.pharmO.page = p; admTab("pharmorders"); };
+window.admPhReset = () => { ADM.pharmO = { page: 1, q: "", status: "", pharmacyId: "", from: "", to: "" }; admTab("pharmorders"); };
+
+// ---------------------------------------------------------------- facilities
+window.admGoFacAdd = (kind) => { ADM.fac.kind = kind; ADM.fac.showAdd = true; admTab("facilities"); };
+window.admFacKind = (kind) => { ADM.fac.kind = kind; ADM.fac.showAdd = false; admTab("facilities"); };
+window.admFacSearch = () => { ADM.fac.q = ($("#admFacQ") || {}).value || ""; admTab("facilities"); };
+window.admToggleAdd = () => { ADM.fac.showAdd = !ADM.fac.showAdd; admTab("facilities"); };
+window.admToggleFac = async (kind, id, label) => {
+  const list = ADM.cache[kind] || [];
+  const cur = list.find((x) => x.id === id);
+  const nowActive = cur ? admOn(cur) : true;
+  if (nowActive && !confirm(`إيقاف ظهور «${label}» للمرضى؟ سيختفي من المتجر فوراً ويمكنك إعادة تفعيله لاحقاً من هنا.`)) return;
+  try {
+    await patch(`/api/admin/${kind}/${id}/active`, { active: !nowActive });
+    toast(nowActive ? "تم الإيقاف" : "تمت إعادة التفعيل ✓");
+    admTab("facilities");
+  } catch (e) { toast(e.message); }
+};
+function admFacBadges(x) { return admOn(x) ? '<span class="status badge-on">نشط</span>' : '<span class="status badge-off">موقوف</span>'; }
+async function admFacilities(body) {
+  const kind = ADM.fac.kind;
+  const res = await api("/api/admin/" + kind);
+  const list = res[kind] || [];
+  ADM.cache[kind] = list;
+  const q = (ADM.fac.q || "").trim().toLowerCase();
+  const shown = q ? list.filter((x) => (x.name + " " + (x.spec || "") + " " + (x.area || "") + " " + (x.phone || "")).toLowerCase().includes(q)) : list;
+  const titles = { doctors: "الأطباء والعيادات", labs: "المختبرات", pharmacies: "الصيدليات" };
+  const kindChips = ["doctors", "labs", "pharmacies"].map((k) => `<button type="button" class="chip ${kind === k ? "active" : ""}" onclick="admFacKind('${k}')">${k === "doctors" ? "🩺 الأطباء" : k === "labs" ? "🧪 المختبرات" : "💊 الصيدليات"}</button>`).join("");
+  let rowsHtml = '<p class="sub">لا نتائج مطابقة</p>';
+  if (shown.length) {
+    if (kind === "doctors") rowsHtml = shown.map((d) => `<div class="appt"><div class="row"><b>${esc(d.name)}</b><span>${esc(d.spec)} — ${esc(d.clinic)} • ${esc(d.area)}</span><span class="meta">${esc(d.phone || "بدون جوال")} • الكشفية ${fmt(d.fee)} ر.ي</span>${admFacBadges(d)}</div>
+      <div class="acts"><button type="button" class="btn btn-sm btn-sec" onclick="admEditDoctor(${d.id})">✏️ تعديل</button><button type="button" class="btn btn-sm ${admOn(d) ? "btn-danger" : ""}" onclick="admToggleFac('doctors',${d.id},'${esc(d.name)}')">${admOn(d) ? "إيقاف الظهور" : "إعادة التفعيل"}</button><button type="button" class="icon-btn" onclick="copyEntityLink('/doctor/${d.id}')" title="نسخ الرابط" aria-label="نسخ الرابط">🔗</button></div></div>`).join("");
+    else if (kind === "labs") rowsHtml = shown.map((l) => `<div class="appt"><div class="row"><b>🧪 ${esc(l.name)}</b><span>${esc(l.area)}</span><span class="meta">${esc(l.phone || "بدون جوال")} • ${(l.tests || []).length} فحصاً${l.homeCollection ? " • 🏠 سحب منزلي" : ""}</span>${admFacBadges(l)}</div>
+      <div class="acts"><button type="button" class="btn btn-sm btn-sec" onclick="admEditLab(${l.id})">✏️ تعديل</button><button type="button" class="btn btn-sm ${admOn(l) ? "btn-danger" : ""}" onclick="admToggleFac('labs',${l.id},'${esc(l.name)}')">${admOn(l) ? "إيقاف الظهور" : "إعادة التفعيل"}</button><button type="button" class="icon-btn" onclick="copyEntityLink('/lab/${l.id}')" title="نسخ الرابط" aria-label="نسخ الرابط">🔗</button></div></div>`).join("");
+    else rowsHtml = shown.map((ph) => `<div class="appt"><div class="row"><b>💊 ${esc(ph.name)}</b><span>${esc(ph.area)}</span><span class="meta">${esc(ph.phone || "بدون جوال")} • ${ph.delivery ? "🛵 توصيل " + fmt(ph.deliveryFee || 0) + " ر.ي" : "استلام فقط"}${ph.is24h ? " • 🌙 24 ساعة" : ""}</span>${admFacBadges(ph)}</div>
+      <div class="acts"><button type="button" class="btn btn-sm btn-sec" onclick="admEditPharm(${ph.id})">✏️ تعديل</button><button type="button" class="btn btn-sm ${admOn(ph) ? "btn-danger" : ""}" onclick="admToggleFac('pharmacies',${ph.id},'${esc(ph.name)}')">${admOn(ph) ? "إيقاف الظهور" : "إعادة التفعيل"}</button><button type="button" class="icon-btn" onclick="copyEntityLink('/pharmacy/${ph.id}')" title="نسخ الرابط" aria-label="نسخ الرابط">🔗</button></div></div>`).join("");
+  }
+  body.innerHTML = `
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${kindChips}</div>
+    <div class="flt-row">
+      <input id="admFacQ" type="search" placeholder="بحث بالاسم أو التخصص أو الجوال…" value="${esc(ADM.fac.q)}" style="flex:2;min-width:200px" onkeydown="if(event.key==='Enter'){event.preventDefault();admFacSearch();}">
+      <button type="button" class="btn btn-sm" onclick="admFacSearch()">🔍 بحث</button>
+      <button type="button" class="btn btn-sm btn-sec" onclick="admToggleAdd()">${ADM.fac.showAdd ? "✕ إغلاق نموذج الإضافة" : "➕ إضافة جديد"}</button>
+    </div>
+    <div id="admAddBox">${ADM.fac.showAdd ? admAddFormHtml(kind) : ""}</div>
+    <h3>${titles[kind]} (${shown.length} من ${list.length})</h3>
+    <p class="sub">المنشآت الموقوفة مخفية عن المرضى ولا تظهر في المتجر، ويمكنك إعادة تفعيلها من هنا في أي وقت.</p>
+    ${rowsHtml}`;
+}
+function admAddFormHtml(kind) {
+  if (kind === "doctors") return `<form onsubmit="admSubmitDoctor(event)" class="form2" style="margin:12px 0">
+    <div><label class="f">الاسم</label><input name="name" required placeholder="د. ..."></div>
+    <div><label class="f">التخصص</label><input name="spec" required placeholder="طب أطفال"></div>
+    <div><label class="f">العيادة</label><input name="clinic" required></div>
+    <div><label class="f">المديرية</label><select name="area">${ADM_AREAS.map((a) => `<option>${a}</option>`).join("")}</select></div>
+    <div><label class="f">الجنس</label><select name="gender"><option value="m">طبيب</option><option value="f">طبيبة</option></select></div>
+    <div><label class="f">جوال/واتساب العيادة</label><input name="phone" inputmode="tel" placeholder="7xxxxxxxx"></div>
+    <div><label class="f">الكشفية (ر.ي)</label><input name="fee" type="number" min="0" required></div>
+    <div><label class="f">سنوات الخبرة</label><input name="exp" type="number" min="0" value="5"></div>
+    <div class="full"><label class="f">الأوقات (افصل بفاصلة)</label><input name="slots" value="09:00 ص, 10:00 ص, 04:00 م, 05:00 م"></div>
+    <div class="full"><label class="f">أيام الدوام</label><div style="display:flex;gap:10px;flex-wrap:wrap">${ADM_DAYS.map((dname, i) => `<label class="chk" style="display:flex;gap:5px;align-items:center;font-weight:700"><input type="checkbox" name="wd" value="${i}" ${i <= 4 ? "checked" : ""}>${dname}</label>`).join("")}</div></div>
+    <div class="full"><label class="f">العنوان التفصيلي وساعات الدوام (اختياري)</label><input name="address" placeholder="الحي — الشارع — علامة مميزة"></div>
+    <div class="full" style="display:flex;gap:18px;flex-wrap:wrap"><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="teleVideo"> 📹 فيديو عن بُعد</label><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="telePhone"> 📞 هاتف عن بُعد</label></div>
+    <div class="full"><button class="btn" type="submit">إضافة الطبيب</button></div></form>`;
+  if (kind === "labs") return `<form onsubmit="admSubmitLab(event)" class="form2" style="margin:12px 0">
+    <div><label class="f">اسم المختبر</label><input name="name" required placeholder="مختبر ..."></div>
+    <div><label class="f">المديرية</label><select name="area">${ADM_AREAS.map((a) => `<option>${a}</option>`).join("")}</select></div>
+    <div><label class="f">جوال المختبر (دخول اللوحة)</label><input name="phone" inputmode="tel" placeholder="7xxxxxxxx"></div>
+    <div><label class="f">ساعات العمل</label><input name="hours" placeholder="8ص – 8م"></div>
+    <div class="full"><label class="f">الفحوصات — سطر لكل فحص: الاسم,السعر,1 إن كان صياماً مطلوباً</label><textarea name="tests" rows="3" placeholder="صورة دم كاملة,6000,0&#10;سكر صائم,2500,1"></textarea></div>
+    <div class="full"><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="homeCollection"> 🏠 سحب منزلي متوفر</label></div>
+    <div class="full"><button class="btn" type="submit">إضافة المختبر</button></div></form>`;
+  return `<form onsubmit="admSubmitPharm(event)" class="form2" style="margin:12px 0">
+    <div><label class="f">اسم الصيدلية</label><input name="name" required placeholder="صيدلية ..."></div>
+    <div><label class="f">المديرية</label><select name="area">${ADM_AREAS.map((a) => `<option>${a}</option>`).join("")}</select></div>
+    <div><label class="f">جوال الصيدلية (دخول اللوحة)</label><input name="phone" inputmode="tel" placeholder="7xxxxxxxx"></div>
+    <div><label class="f">ساعات العمل</label><input name="hours" placeholder="8ص – 11م"></div>
+    <div><label class="f">رسوم التوصيل (ر.ي)</label><input name="deliveryFee" type="number" min="0" value="1500"></div>
+    <div><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800;margin-top:26px"><input type="checkbox" name="delivery" checked> 🛵 توصيل منزلي</label><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800;margin-top:8px"><input type="checkbox" name="is24h"> 🌙 مفتوحة 24 ساعة</label></div>
+    <div class="full"><button class="btn" type="submit">إضافة الصيدلية</button></div></form>`;
+}
+window.admSubmitDoctor = async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const workdays = [...ev.target.querySelectorAll('input[name="wd"]:checked')].map((c) => parseInt(c.value, 10));
+  try {
+    const res = await post("/api/admin/doctors", {
+      name: f.get("name"), spec: f.get("spec"), clinic: f.get("clinic"), area: f.get("area"), gender: f.get("gender"),
+      phone: f.get("phone"), fee: f.get("fee"), exp: f.get("exp"), address: f.get("address"),
+      slots: String(f.get("slots")).split(/[,،]/).map((s) => s.trim()).filter(Boolean),
+      workdays: workdays.length ? workdays : [0, 1, 2, 3, 4],
+      teleconsult: [...(f.get("teleVideo") === "on" ? ["video"] : []), ...(f.get("telePhone") === "on" ? ["phone"] : [])],
+    });
+    toast("تمت إضافة " + res.doctor.name + " ✓"); ADM.fac.showAdd = false; ADM.cache.doctors = []; admTab("facilities"); loadDoctors();
+  } catch (e) { toast(e.message); }
+};
+window.admSubmitLab = async (ev) => {
+  ev.preventDefault(); const f = new FormData(ev.target);
+  const tests = String(f.get("tests") || "").split("\n").map((line) => { const parts = line.split(","); return { name: (parts[0] || "").trim(), price: parseInt(parts[1] || "0", 10), fasting: (parts[2] || "").trim() === "1" }; }).filter((x) => x.name);
+  try { const res = await post("/api/admin/labs", { name: f.get("name"), area: f.get("area"), phone: f.get("phone"), hours: f.get("hours"), homeCollection: f.get("homeCollection") === "on", tests }); toast("تمت إضافة مختبر " + res.lab.name + " ✓"); ADM.fac.showAdd = false; ADM.cache.labs = []; admTab("facilities"); loadLabs(); }
+  catch (e) { toast(e.message); }
+};
+window.admSubmitPharm = async (ev) => {
+  ev.preventDefault(); const f = new FormData(ev.target);
+  try { const res = await post("/api/admin/pharmacies", { name: f.get("name"), area: f.get("area"), phone: f.get("phone"), hours: f.get("hours"), deliveryFee: f.get("deliveryFee"), delivery: f.get("delivery") === "on", is24h: f.get("is24h") === "on" }); toast("تمت إضافة " + res.pharmacy.name + " ✓"); ADM.fac.showAdd = false; ADM.cache.pharmacies = []; admTab("facilities"); loadPharmacies(); }
+  catch (e) { toast(e.message); }
+};
+
+// facility edit modals
+window.admEditDoctor = (id) => {
+  const d = (ADM.cache.doctors || []).find((x) => x.id === id);
+  if (!d) return toast("الطبيب غير موجود في القائمة الحالية");
+  openModal(`<h2>✏️ تعديل بيانات الطبيب</h2>
+  <form onsubmit="admSaveDoctor(event,${d.id})" class="form2">
+    <div><label class="f">الاسم</label><input name="name" required value="${esc(d.name)}"></div>
+    <div><label class="f">التخصص</label><input name="spec" required value="${esc(d.spec)}"></div>
+    <div><label class="f">العيادة</label><input name="clinic" required value="${esc(d.clinic)}"></div>
+    <div><label class="f">المديرية</label><select name="area">${ADM_AREAS.map((a) => `<option ${a === d.area ? "selected" : ""}>${a}</option>`).join("")}</select></div>
+    <div><label class="f">الجنس</label><select name="gender"><option value="m" ${d.gender === "m" ? "selected" : ""}>طبيب</option><option value="f" ${d.gender === "f" ? "selected" : ""}>طبيبة</option></select></div>
+    <div><label class="f">جوال العيادة (دخول اللوحات والإشعارات)</label><input name="phone" inputmode="tel" value="${esc(d.phone || "")}"></div>
+    <div><label class="f">واتساب</label><input name="whatsapp" inputmode="tel" value="${esc(d.whatsapp || "")}"></div>
+    <div><label class="f">الكشفية (ر.ي)</label><input name="fee" type="number" min="0" required value="${d.fee}"></div>
+    <div><label class="f">سنوات الخبرة</label><input name="exp" type="number" min="0" value="${d.exp || 0}"></div>
+    <div><label class="f">ساعات العمل</label><input name="hours" value="${esc(d.hours || "")}"></div>
+    <div><label class="f">الوسوم (افصل بفاصلة)</label><input name="tags" value="${esc((d.tags || []).join(", "))}"></div>
+    <div class="full"><label class="f">الأوقات المتاحة (افصل بفاصلة)</label><input name="slots" value="${esc((d.slots || []).join(", "))}"></div>
+    <div class="full"><label class="f">أيام الدوام</label><div style="display:flex;gap:10px;flex-wrap:wrap">${ADM_DAYS.map((dname, i) => `<label class="chk" style="display:flex;gap:5px;align-items:center;font-weight:700"><input type="checkbox" name="wd" value="${i}" ${(d.workdays || []).includes(i) ? "checked" : ""}>${dname}</label>`).join("")}</div></div>
+    <div class="full"><label class="f">العنوان التفصيلي</label><input name="address" value="${esc(d.address || "")}"></div>
+    <div class="full"><label class="f">نبذة تعريفية</label><textarea name="bio" rows="2">${esc(d.bio || "")}</textarea></div>
+    <div class="full" style="display:flex;gap:18px;flex-wrap:wrap"><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="teleVideo" ${(d.teleconsult || []).includes("video") ? "checked" : ""}> 📹 فيديو عن بُعد</label><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="telePhone" ${(d.teleconsult || []).includes("phone") ? "checked" : ""}> 📞 هاتف عن بُعد</label></div>
+    <div class="full"><p class="sub">ملاحظة: أسعار الخدمات الفرعية والتأمين يديرها الطبيب من لوحته؛ تعديل الكشفية هنا لا يغيّر الخدمات المعرفة مسبقاً.</p><button class="btn" type="submit">حفظ التعديلات</button></div>
+  </form>`, true);
+};
+window.admSaveDoctor = async (ev, id) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const workdays = [...ev.target.querySelectorAll('input[name="wd"]:checked')].map((c) => parseInt(c.value, 10));
+  const body = {
+    name: f.get("name"), spec: f.get("spec"), clinic: f.get("clinic"), area: f.get("area"), gender: f.get("gender"),
+    phone: f.get("phone"), whatsapp: f.get("whatsapp"), fee: f.get("fee"), exp: f.get("exp"), hours: f.get("hours"),
+    address: f.get("address"), bio: f.get("bio"),
+    slots: String(f.get("slots")).split(/[,،]/).map((s) => s.trim()).filter(Boolean),
+    tags: String(f.get("tags")).split(/[,،]/).map((s) => s.trim()).filter(Boolean).slice(0, 12),
+    teleconsult: [...(f.get("teleVideo") === "on" ? ["video"] : []), ...(f.get("telePhone") === "on" ? ["phone"] : [])],
+  };
+  if (workdays.length) body.workdays = workdays;
+  try { await patch("/api/admin/doctors/" + id, body); toast("تم حفظ تعديلات الطبيب ✓"); closeModal(); admTab("facilities"); loadDoctors(); }
+  catch (e) { toast(e.message); }
+};
+window.admEditLab = (id) => {
+  const l = (ADM.cache.labs || []).find((x) => x.id === id);
+  if (!l) return toast("المختبر غير موجود في القائمة الحالية");
+  const testsTxt = (l.tests || []).map((x) => `${x.name},${x.price},${x.fasting ? 1 : 0}`).join("\n");
+  openModal(`<h2>✏️ تعديل بيانات المختبر</h2>
+  <form onsubmit="admSaveLab(event,${l.id})" class="form2">
+    <div><label class="f">اسم المختبر</label><input name="name" required value="${esc(l.name)}"></div>
+    <div><label class="f">المديرية</label><select name="area">${ADM_AREAS.map((a) => `<option ${a === l.area ? "selected" : ""}>${a}</option>`).join("")}</select></div>
+    <div><label class="f">جوال المختبر</label><input name="phone" inputmode="tel" value="${esc(l.phone || "")}"></div>
+    <div><label class="f">واتساب</label><input name="whatsapp" inputmode="tel" value="${esc(l.whatsapp || "")}"></div>
+    <div><label class="f">ساعات العمل</label><input name="hours" value="${esc(l.hours || "")}"></div>
+    <div><label class="f">الأوقات (افصل بفاصلة)</label><input name="slots" value="${esc((l.slots || []).join(", "))}"></div>
+    <div class="full"><label class="f">العنوان التفصيلي</label><input name="address" value="${esc(l.address || "")}"></div>
+    <div class="full"><label class="f">الفحوصات — سطر لكل فحص: الاسم,السعر,1 إن كان صياماً مطلوباً</label><textarea name="tests" rows="4">${esc(testsTxt)}</textarea></div>
+    <div class="full"><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="homeCollection" ${l.homeCollection ? "checked" : ""}> 🏠 سحب منزلي متوفر</label></div>
+    <div class="full"><button class="btn" type="submit">حفظ التعديلات</button></div>
+  </form>`, true);
+};
+window.admSaveLab = async (ev, id) => {
+  ev.preventDefault(); const f = new FormData(ev.target);
+  const tests = String(f.get("tests") || "").split("\n").map((line) => { const parts = line.split(","); return { name: (parts[0] || "").trim(), price: parseInt(parts[1] || "0", 10), fasting: (parts[2] || "").trim() === "1" }; }).filter((x) => x.name);
+  const body = { name: f.get("name"), area: f.get("area"), phone: f.get("phone"), whatsapp: f.get("whatsapp"), hours: f.get("hours"), address: f.get("address"), homeCollection: f.get("homeCollection") === "on", tests, slots: String(f.get("slots")).split(/[,،]/).map((s) => s.trim()).filter(Boolean) };
+  try { await patch("/api/admin/labs/" + id, body); toast("تم حفظ تعديلات المختبر ✓"); closeModal(); admTab("facilities"); loadLabs(); }
+  catch (e) { toast(e.message); }
+};
+window.admEditPharm = (id) => {
+  const ph = (ADM.cache.pharmacies || []).find((x) => x.id === id);
+  if (!ph) return toast("الصيدلية غير موجودة في القائمة الحالية");
+  openModal(`<h2>✏️ تعديل بيانات الصيدلية</h2>
+  <form onsubmit="admSavePharm(event,${ph.id})" class="form2">
+    <div><label class="f">اسم الصيدلية</label><input name="name" required value="${esc(ph.name)}"></div>
+    <div><label class="f">المديرية</label><select name="area">${ADM_AREAS.map((a) => `<option ${a === ph.area ? "selected" : ""}>${a}</option>`).join("")}</select></div>
+    <div><label class="f">جوال الصيدلية</label><input name="phone" inputmode="tel" value="${esc(ph.phone || "")}"></div>
+    <div><label class="f">واتساب</label><input name="whatsapp" inputmode="tel" value="${esc(ph.whatsapp || "")}"></div>
+    <div><label class="f">ساعات العمل</label><input name="hours" value="${esc(ph.hours || "")}"></div>
+    <div><label class="f">رسوم التوصيل (ر.ي)</label><input name="deliveryFee" type="number" min="0" value="${ph.deliveryFee || 0}"></div>
+    <div class="full"><label class="f">العنوان التفصيلي</label><input name="address" value="${esc(ph.address || "")}"></div>
+    <div class="full"><label class="f">خدمات إضافية (افصل بفاصلة)</label><input name="services" value="${esc((ph.services || []).join("، "))}"></div>
+    <div class="full" style="display:flex;gap:22px;flex-wrap:wrap"><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="delivery" ${ph.delivery ? "checked" : ""}> 🛵 توصيل منزلي</label><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="is24h" ${ph.is24h ? "checked" : ""}> 🌙 مفتوحة 24 ساعة</label></div>
+    <div class="full"><button class="btn" type="submit">حفظ التعديلات</button></div>
+  </form>`, true);
+};
+window.admSavePharm = async (ev, id) => {
+  ev.preventDefault(); const f = new FormData(ev.target);
+  const body = { name: f.get("name"), area: f.get("area"), phone: f.get("phone"), whatsapp: f.get("whatsapp"), hours: f.get("hours"), address: f.get("address"), deliveryFee: f.get("deliveryFee"), delivery: f.get("delivery") === "on", is24h: f.get("is24h") === "on", services: String(f.get("services")).split(/[،,]/).map((s) => s.trim()).filter(Boolean).slice(0, 12) };
+  try { await patch("/api/admin/pharmacies/" + id, body); toast("تم حفظ تعديلات الصيدلية ✓"); closeModal(); admTab("facilities"); loadPharmacies(); }
+  catch (e) { toast(e.message); }
+};
+
+// ---------------------------------------------------------------- reviews moderation
+window.admToggleReview = async (kind, id, hide) => {
+  if (hide && !confirm("إخفاء هذا التقييم عن المرضى؟ يمكنك إظهاره لاحقاً في أي وقت.")) return;
+  try { await patch(`/api/admin/reviews/${kind}/${id}/hide`, { hidden: hide }); toast(hide ? "تم إخفاء التقييم" : "تم إظهار التقييم ✓"); admTab("reviews"); }
+  catch (e) { toast(e.message); }
+};
+async function admReviews(body) {
+  const st = ADM.rev;
+  const qs = new URLSearchParams({ page: String(st.page), limit: "25" });
+  if (st.q) qs.set("q", st.q);
+  if (st.kind) qs.set("kind", st.kind);
+  const d = await api("/api/admin/reviews?" + qs.toString());
+  const KIND_AR = { doctor: "🩺 طبيب", lab: "🧪 مختبر", pharmacy: "💊 صيدلية" };
+  body.innerHTML = `
+    <h3>⭐ إشراف التقييمات (${d.total})</h3>
+    <p class="sub">التقييمات المخفية لا تظهر للمرضى ولا تدخل في حساب التقييم العام للمنشأة.</p>
+    <div class="flt-row">
+      <input id="admRevQ" type="search" placeholder="بحث باسم المريض أو المنشأة أو نص التقييم…" value="${esc(st.q)}" style="flex:2;min-width:200px" onkeydown="if(event.key==='Enter'){event.preventDefault();admRevSearch();}">
+      <select id="admRevKind" aria-label="النوع">${admOpts([["", "كل الأنواع"], ["doctor", "أطباء"], ["lab", "مختبرات"], ["pharmacy", "صيدليات"]], st.kind)}</select>
+      <button type="button" class="btn btn-sm" onclick="admRevSearch()">🔍 بحث</button>
+      <button type="button" class="btn btn-sm btn-sec" onclick="admRevReset()">إعادة تعيين</button>
+    </div>
+    ${d.reviews.length ? d.reviews.map((r) => `<div class="appt"><div class="row"><b>${stars(r.rating)}</b><span>${esc(r.patient_name)}</span><span class="meta">${KIND_AR[r.kind] || r.kind} • ${esc(r.target)}</span>${r.hidden ? '<span class="status badge-off">مخفي</span>' : ""}</div><div class="meta">${esc(r.comment || "—")} • ${esc((r.created_at || "").replace("T", " ").slice(0, 16))}${r.ref ? " • " + esc(r.ref) : ""}</div><div class="acts"><button type="button" class="btn btn-sm ${r.hidden ? "" : "btn-danger"}" onclick="admToggleReview('${r.kind}',${r.id},${!r.hidden})">${r.hidden ? "إظهار التقييم" : "إخفاء التقييم"}</button></div></div>`).join("") : '<p class="sub">لا تقييمات مطابقة</p>'}
+    ${admPager(d.page, d.pages, d.total, "admRevPage")}`;
+}
+window.admRevSearch = () => { ADM.rev = { page: 1, q: ($("#admRevQ") || {}).value || "", kind: ($("#admRevKind") || {}).value || "" }; admTab("reviews"); };
+window.admRevPage = (p) => { ADM.rev.page = p; admTab("reviews"); };
+window.admRevReset = () => { ADM.rev = { page: 1, q: "", kind: "" }; admTab("reviews"); };
+
+// ---------------------------------------------------------------- finance tab
+async function admFinanceTab(body) {
+  let set = { commissionRate: "", envRate: "0.05" };
+  try { set = await api("/api/admin/settings"); } catch (e) {}
+  if (!ADM.fin.rate) ADM.fin.rate = set.commissionRate || set.envRate || "0.05";
+  body.innerHTML = `
+    <h3>🧾 التقارير المالية والعمولات</h3>
+    <div class="sub">المحصّل فعلياً = حجوزات مدفوعة + طلبات تحاليل مكتملة + طلبات أدوية مُسلَّمة. نسبة العمولة أدناه تُستخدم كافتراضي لكل تقرير ما لم تُغيَّر مؤقتاً في حقل النسبة.</div>
+    <div class="flt-row">
+      <input type="date" id="finFrom" value="${esc(ADM.fin.from)}" aria-label="من تاريخ">
+      <input type="date" id="finTo" value="${esc(ADM.fin.to)}" aria-label="إلى تاريخ">
+      <input type="number" id="finRate" step="0.01" min="0" max="0.5" value="${esc(ADM.fin.rate)}" style="width:130px" aria-label="نسبة العمولة">
+      <button type="button" class="btn btn-sm" onclick="admLoadFinance()">عرض التقرير</button>
+      <a class="btn btn-sm btn-sec" id="finCsvLink" href="/api/admin/finance?format=csv">⬇️ تنزيل CSV</a>
+    </div>
+    <div class="err" id="finErr" style="display:none"></div>
+    <div id="finOut"><p class="sub">اختر النطاق ثم «عرض التقرير» — اترك التاريخين فارغين لكل الفترة.</p></div>
+    <h3 style="margin:22px 0 6px">⚙️ نسبة العمولة الافتراضية المحفوظة</h3>
+    <div class="sub">${set.commissionRate ? `النسبة المحفوظة حالياً: <b>${Math.round(parseFloat(set.commissionRate) * 1000) / 10}%</b> — تُستخدم في كل التقارير تلقائياً.` : `لا نسبة محفوظة من اللوحة — يُستخدم افتراضي الخادم: <b>${Math.round(parseFloat(set.envRate || "0.05") * 1000) / 10}%</b>. احفظ نسبة هنا لتصبح هي الافتراضية.`}</div>
+    <div class="flt-row">
+      <input id="admRateSave" type="number" step="0.01" min="0" max="0.5" placeholder="مثال: 0.07 = 7%" style="width:190px" aria-label="النسبة المحفوظة">
+      <button type="button" class="btn btn-sm btn-sec" onclick="admSaveRate()">حفظ النسبة الافتراضية</button>
+    </div>`;
+}
+window.admLoadFinance = () => {
+  ADM.fin = { from: ($("#finFrom") || {}).value || "", to: ($("#finTo") || {}).value || "", rate: ($("#finRate") || {}).value || "0.05" };
+  loadFinance();
+};
+window.admSaveRate = async () => {
+  const v = ($("#admRateSave") || {}).value;
+  const rate = parseFloat(v);
+  if (!(rate >= 0 && rate <= 0.5)) return toast("أدخل نسبة بين 0 و0.5 — مثال 0.07 تعني 7%");
+  try { await post("/api/admin/settings", { commissionRate: rate }); toast("تم حفظ نسبة العمولة الافتراضية ✓"); ADM.fin.rate = String(rate); admTab("finance"); }
+  catch (e) { toast(e.message); }
+};
+
+// ---------------------------------------------------------------- logs: audit + notifications
+window.admAuditSearch = () => { ADM.audit = { page: 1, q: ($("#admAuditQ") || {}).value || "" }; admTab("logs"); };
+window.admAuditPage = (p) => { ADM.audit.page = p; admTab("logs"); };
+window.admNotifFilter = () => { ADM.notif = { status: ($("#admNotifStatus") || {}).value || "", ref: ($("#admNotifRef") || {}).value || "" }; admTab("logs"); };
+window.admResendNotif = async (id) => {
+  try { await post("/api/admin/notifications/" + id + "/resend", {}); toast("أُعيدت جدولة الإرسال — ستتم المحاولة فوراً إن كان المزود مضبوطاً"); admTab("logs"); }
+  catch (e) { toast(e.message); }
+};
+async function admLogs(body) {
+  const qs = new URLSearchParams({ page: String(ADM.audit.page), limit: "25" });
+  if (ADM.audit.q) qs.set("q", ADM.audit.q);
+  const [aud, notifRes] = await Promise.all([
+    api("/api/admin/audit?" + qs.toString()).catch(() => ({ entries: [], total: 0, page: 1, pages: 1 })),
+    api("/api/admin/notifications?limit=100&status=" + encodeURIComponent(ADM.notif.status) + "&ref=" + encodeURIComponent(ADM.notif.ref)).catch(() => ({ notifications: [] })),
+  ]);
+  const notifs = notifRes.notifications || [];
+  body.innerHTML = `
+    <h3>🛡️ سجل التدقيق — من فعل ماذا ومتى (${aud.total})</h3>
+    <div class="flt-row">
+      <input id="admAuditQ" type="search" placeholder="بحث: إجراء، رقم هاتف، مرجع، تفاصيل…" value="${esc(ADM.audit.q)}" style="flex:2;min-width:220px" onkeydown="if(event.key==='Enter'){event.preventDefault();admAuditSearch();}">
+      <button type="button" class="btn btn-sm" onclick="admAuditSearch()">🔍 بحث</button>
+    </div>
+    ${aud.entries.length ? aud.entries.map((n) => `<div class="appt"><div class="row"><b>${esc(n.action)}</b><span class="meta">${esc(n.actor_role || "")} ${esc(n.actor_phone || "")}</span><span class="meta">${esc(n.entity_type)} ${esc(n.entity_id || "")}</span></div><div class="meta">${esc(n.detail || "")} • ${esc((n.created_at || "").replace("T", " "))}</div></div>`).join("") : '<p class="sub">لا إجراءات مسجلة مطابقة</p>'}
+    ${admPager(aud.page, aud.pages, aud.total, "admAuditPage")}
+    <h3 style="margin:20px 0 6px">🔔 سجل الإشعارات (الأحدث ${notifs.length})</h3>
+    <p class="sub">تُعاد المحاولات تلقائياً كل دقيقة عند ضبط مزود الإرسال (حتى 5 محاولات). زر «إعادة إرسال» يصفّر العدّاد ويعيد الجدولة فوراً.</p>
+    <div class="flt-row">
+      <select id="admNotifStatus" aria-label="حالة الإرسال">${admOpts([["", "كل الحالات"], ["failed", "فاشلة فقط"], ["queued", "بالطابور"], ["sent", "مرسلة"]], ADM.notif.status)}</select>
+      <input id="admNotifRef" type="search" placeholder="مرجع الحجز/الطلب (مثال ADN-…)" value="${esc(ADM.notif.ref)}" style="min-width:200px" onkeydown="if(event.key==='Enter'){event.preventDefault();admNotifFilter();}">
+      <button type="button" class="btn btn-sm" onclick="admNotifFilter()">🔍 فلترة</button>
+    </div>
+    ${notifs.length ? notifs.map((n) => `<div class="appt"><div class="row"><b>#${n.id}</b><span>${esc(n.channel)}</span><span class="meta">${esc(n.recipient)}</span><span class="status ${n.status === "sent" ? "st-confirmed" : n.status === "failed" ? "st-cancelled" : "st-pending"}">${esc(n.status)} • محاولات: ${n.attempts}</span></div><div class="meta">${esc(n.appointment_ref || "—")} • ${esc(n.kind || "")} • ${esc((n.message || "").slice(0, 110))}</div>${n.status !== "sent" ? `<div class="acts"><button type="button" class="btn btn-sm btn-sec" onclick="admResendNotif(${n.id})">↻ إعادة إرسال الآن</button></div>` : ""}</div>`).join("") : '<p class="sub">لا إشعارات مطابقة</p>'}`;
+}
+
+// ---------------------------------------------------------------- blocked phones + waitlist
+window.admBlockPhone = async () => {
+  const phone = (($("#admBlockPhone") || {}).value || "").trim();
+  const reason = (($("#admBlockReason") || {}).value || "").trim();
+  if (phone.length < 9) return toast("أدخل رقم جوال صحيحاً (9 أرقام)");
+  try { await post("/api/admin/blocked-phones", { phone, reason }); toast("تم حظر الرقم ✓ لن يتمكن من إنشاء حجوزات أو طلبات جديدة"); admTab("blocked"); }
+  catch (e) { toast(e.message); }
+};
+window.admUnblockPhone = async (phone) => {
+  if (!confirm(`إلغاء حظر الرقم ${phone}؟ سيتمكن صاحبه من الحجز مجدداً.`)) return;
+  try { await del("/api/admin/blocked-phones/" + phone); toast("تم إلغاء الحظر"); admTab("blocked"); }
+  catch (e) { toast(e.message); }
+};
+async function admBlocked(body) {
+  await admEnsureFacilities();
+  const [bl, wl] = await Promise.all([
+    api("/api/admin/blocked-phones").catch(() => ({ phones: [] })),
+    api("/api/admin/waitlist").catch(() => ({ entries: [] })),
+  ]);
+  const phones = bl.phones || [];
+  const entries = wl.entries || [];
+  const docName = (id) => { const d = (ADM.cache.doctors || []).find((x) => x.id === id); return d ? d.name : "#" + id; };
+  const WL_AR = { waiting: "بانتظار فتح موعد", notified: "تم إشعاره ✓", booked: "حجز الموعد" };
+  body.innerHTML = `
+    <h3>⛔ الأرقام المحظورة من الخدمة (${phones.length})</h3>
+    <p class="sub">الحظر يمنع الرقم فوراً من إنشاء حجوزات أطباء أو طلبات تحاليل أو طلبات أدوية جديدة (الحجوزات القائمة لا تتأثر). استخدمه ضد الحجوزات الوهمية والإساءة المتكررة.</p>
+    <div class="flt-row">
+      <input id="admBlockPhone" type="tel" inputmode="tel" placeholder="رقم الجوال (7xxxxxxxx)" style="min-width:170px">
+      <input id="admBlockReason" type="text" placeholder="سبب الحظر (اختياري)" style="flex:2;min-width:180px">
+      <button type="button" class="btn btn-sm btn-danger" onclick="admBlockPhone()">⛔ حظر الرقم</button>
+    </div>
+    ${phones.length ? phones.map((b) => `<div class="appt"><div class="row"><b dir="ltr">${esc(b.phone)}</b><span class="meta">${esc(b.reason || "بدون سبب مدوّن")}</span></div><div class="meta">حظره ${esc(b.created_by || "الإدارة")} • ${esc((b.created_at || "").replace("T", " ").slice(0, 16))}</div><div class="acts"><button type="button" class="btn btn-sm btn-sec" onclick="admUnblockPhone('${esc(b.phone)}')">إلغاء الحظر</button></div></div>`).join("") : '<p class="sub">لا أرقام محظورة حالياً</p>'}
+    <h3 style="margin:22px 0 8px">⏳ قائمة الانتظار — من ينتظر فتح موعد (${entries.length})</h3>
+    ${entries.length ? entries.map((w) => `<div class="appt"><div class="row"><b>${esc(docName(w.doctor_id))}</b><span class="meta">📅 ${esc(w.date)} ${esc(w.slot)}</span><span class="status ${w.status === "waiting" ? "st-pending" : "st-confirmed"}">${WL_AR[w.status] || esc(w.status)}</span></div><div class="meta">👤 ${esc(w.patient_name || "")} • 📱 ${esc(w.phone)} • سُجّل ${esc((w.created_at || "").replace("T", " ").slice(0, 16))}</div></div>`).join("") : '<p class="sub">القائمة فارغة</p>'}`;
+}
+
 
 // ------------------------------------------------------------------- events
 $("#authBtn").onclick = () => openAuth();
