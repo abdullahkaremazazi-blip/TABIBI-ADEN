@@ -1375,6 +1375,67 @@ step("admin login + stats + slot validation + create doctor OK");
   r = await call("POST", `/api/doctors/${doctor.id}/reviews`, { patientName: "مريض L1", phone: "771234567", rating: 5, comment: "تجربة L1 ممتازة", bookingRef: l1Ref });
   assert.equal(r.status, 201, "quick review on completed appointment must succeed: " + JSON.stringify(r.json));
   step("L1 quick review: booking → confirmed → completed → verified review (201)");
+
+  // ---- §25 Phase L2: day chips/fullness, hold countdown, summary, insurance payable, timelines, offline/install ----
+  const homeRes2 = await fetch(BASE + "/");
+  const homeText2 = await homeRes2.text();
+  assert.equal(homeRes2.status, 200);
+  for (const marker of ['id="dayChips"', 'id="bookSummary"', "updateBookingSummary", "startHoldTimer", "labTimeline", "pharmTimeline", "beforeinstallprompt", "لا يوجد اتصال بالإنترنت", "insuranceCoverage", "pickLabDay", 'id="netBanner"', 'id="installBar"', 'id="labDayChips"']) {
+    assert.ok(homeText2.includes(marker), "homepage missing L2 marker: " + marker);
+  }
+  step("L2 homepage markers: day chips + summary + hold countdown + timelines + offline/install + insurance");
+
+  const avL2 = (await call("GET", `/api/doctors/${doctor.id}/availability?days=14`)).json.days;
+  assert.ok(avL2.length && avL2.every((d) => Number.isInteger(d.free) && Number.isInteger(d.total) && d.free >= 0 && d.free <= d.total), "availability must include free/total per day");
+  step("L2 availability: per-day free/total counts present");
+
+  // Insurance: prefer the §1 doctor (cached session); otherwise first doctor accepting خاص
+  let insDoc = (await call("GET", `/api/doctors/${doctor.id}`)).json.doctor;
+  if (!(insDoc.insurance || []).includes("خاص")) {
+    const all = (await call("GET", "/api/doctors?insurance=" + encodeURIComponent("خاص") + "&limit=100")).json.doctors || [];
+    const found = all.find((d) => (d.insurance || []).includes("خاص"));
+    assert.ok(found, "need a doctor accepting private insurance");
+    insDoc = (await call("GET", `/api/doctors/${found.id}`)).json.doctor;
+  }
+
+  cookie = "";
+  const s1 = await pickFreeSlot(insDoc.id);
+  r = await call("POST", "/api/bookings", { doctorId: insDoc.id, patientName: "مريض تأمين L2", phone: "771234567", date: s1.date, slot: s1.slot, insuranceType: "خاص" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.equal(r.json.appointment.insurance_type, "خاص");
+  assert.equal(r.json.appointment.insuranceType, "خاص");
+  assert.equal(r.json.appointment.price, r.json.appointment.full_price, "no coverage configured -> payable equals full price");
+  step("L2 insurance booking: type stored, payable = full price without coverage");
+
+  if (!(insDoc.insurance || []).includes("حكومي")) {
+    const s2 = await pickFreeSlot(insDoc.id);
+    r = await call("POST", "/api/bookings", { doctorId: insDoc.id, patientName: "مريض تأمين L2", phone: "771234567", date: s2.date, slot: s2.slot, insuranceType: "حكومي" });
+    assert.equal(r.status, 400, "unaccepted insurance type must be rejected: " + JSON.stringify(r.json));
+    step("L2 insurance: unaccepted type rejected (400)");
+  }
+
+  await login("770000000");
+  r = await call("PATCH", `/api/admin/doctors/${insDoc.id}`, { insuranceCoverage: { "خاص": 50 } });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.doctor.insurance_coverage["خاص"], 50);
+  r = await call("PATCH", `/api/admin/doctors/${insDoc.id}`, { insuranceCoverage: { "خاص": 150 } });
+  assert.equal(r.status, 400, "coverage >100 must be rejected");
+  step("L2 insurance coverage: admin set 50% OK, 150% rejected");
+
+  cookie = "";
+  const s3 = await pickFreeSlot(insDoc.id);
+  r = await call("POST", "/api/bookings", { doctorId: insDoc.id, patientName: "مريض تأمين L2", phone: "771234567", date: s3.date, slot: s3.slot, insuranceType: "خاص" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.equal(r.json.appointment.price, Math.round(r.json.appointment.full_price / 2), "payable must be halved by 50% coverage");
+  step("L2 insurance payable: 50% coverage halves the payable price");
+
+  // Doctor self-edit persistence (regression guard: services/insurance/coverage were dropped by updateDoctorProfile)
+  await login(doctor.phone);
+  r = await call("PATCH", "/api/doctor/profile", { insurance: ["خاص"], insuranceCoverage: { "خاص": 40 } });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(r.json.doctor.insurance, ["خاص"], "doctor self-edit insurance list must persist");
+  assert.equal(r.json.doctor.insurance_coverage["خاص"], 40, "doctor self-edit coverage must persist");
+  step("L2 doctor self-edit: insurance + coverage persist");
 }
 
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

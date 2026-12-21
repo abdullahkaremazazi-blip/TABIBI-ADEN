@@ -139,6 +139,27 @@
     #mobileNav button.sel{color:var(--teal-dark)}
   }
   .next-appt{border:2px solid var(--teal);background:linear-gradient(135deg,#eafaf4,#fff)}
+  .daychips{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 10px}
+  .daychip{border:1.5px solid var(--line);background:#fff;border-radius:12px;padding:7px 12px;font:inherit;font-size:13px;font-weight:700;cursor:pointer;text-align:center;line-height:1.5;color:#12312e}
+  .daychip small{display:block;font-size:11px;font-weight:600;color:#5b6b66}
+  .daychip.sel{border-color:var(--teal);background:#eafaf4;color:var(--teal-dark)}
+  .daychip.full{opacity:.45}
+  .summary-box{background:#f2f7f5;border:1.5px dashed var(--teal);border-radius:14px;padding:12px 14px;margin-top:14px;font-size:14px;line-height:2}
+  .summary-box b.pay{color:var(--teal-dark);font-size:16px}
+  .tl{display:flex;align-items:flex-start;margin:10px 2px 2px}
+  .tl-step{flex:1;text-align:center;font-size:11px;font-weight:700;color:#9db3ac;min-width:56px;position:relative;padding-top:17px}
+  .tl-step::before{content:"";position:absolute;top:5px;right:-50%;left:50%;height:3px;background:#dce9e5;border-radius:2px}
+  .tl-step:first-child::before{display:none}
+  .tl-step .dot{position:absolute;top:0;right:50%;transform:translateX(50%);width:13px;height:13px;border-radius:50%;background:#fff;border:2.5px solid #c3d4ce;z-index:1}
+  .tl-step.done{color:var(--teal-dark)}
+  .tl-step.done::before{background:var(--teal)}
+  .tl-step.done .dot{background:var(--teal);border-color:var(--teal)}
+  .tl-step.cur{color:#12312e}
+  .tl-step.cur .dot{border-color:var(--teal);background:#fff;box-shadow:0 0 0 3px #bfe6d8}
+  .tl-bad{margin-top:8px;color:#b3261e;font-weight:800;font-size:13px}
+  #netBanner{position:fixed;top:0;right:0;left:0;z-index:60;background:#b3261e;color:#fff;text-align:center;font-weight:800;font-size:14px;padding:9px 12px}
+  #installBar{position:fixed;bottom:14px;right:14px;left:14px;z-index:45;background:#12312e;color:#fff;border-radius:16px;padding:12px 16px;display:flex;align-items:center;gap:10px;box-shadow:0 10px 30px rgba(0,0,0,.25);max-width:520px;margin-left:auto;margin-right:auto}
+  @media(max-width:640px){ #installBar{bottom:84px} }
   .clinic-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 10px}
   .clinic-tab{border:1.5px solid var(--line);background:#fff;border-radius:999px;padding:8px 16px;font-weight:800;cursor:pointer;font-family:inherit}
   .clinic-tab.sel{background:var(--brand);color:#fff;border-color:var(--brand)}
@@ -352,6 +373,8 @@
   <div id="legalBody"></div>
 </div></div>
 <div class="toast" id="toast"></div>
+<div id="netBanner" hidden>📡 لا يوجد اتصال بالإنترنت — تحقق من الشبكة ثم حاول مجدداً</div>
+<div id="installBar" hidden><span style="flex:1">📲 ثبّت تطبيق طبيبي عدن على جوالك للوصول الأسرع إلى مواعيدك وطلباتك</span><button type="button" class="btn btn-sm" onclick="installApp()">تثبيت التطبيق</button><button type="button" class="btn btn-sm btn-sec" onclick="dismissInstall()">لاحقاً</button></div>
 
 <script>
 "use strict";
@@ -431,7 +454,9 @@ try { favs = new Set(JSON.parse(localStorage.getItem("tabibi-favs")||"[]")); } c
 function saveFavs(){ try{localStorage.setItem("tabibi-favs", JSON.stringify([...favs]));}catch(e){} $("#favCount").textContent = favs.size; }
 
 async function api(path, opts = {}) {
-  const r = await fetch(path, {headers:{"Content-Type":"application/json"}, credentials:"same-origin", ...opts});
+  let r;
+  try { r = await fetch(path, {headers:{"Content-Type":"application/json"}, credentials:"same-origin", ...opts}); }
+  catch(e) { const err = new Error("لا يوجد اتصال بالإنترنت — تحقق من الشبكة ثم حاول مجدداً"); err.status = 0; err.offline = true; throw err; }
   const data = await r.json().catch(() => ({}));
   if (!r.ok || data.ok === false) { const e = new Error(data.error || ("خطأ " + r.status)); e.status = r.status; e.data = data; throw e; }
   return data;
@@ -443,7 +468,7 @@ const del = (path) => api(path, {method:"DELETE"});
 let toastTimer;
 function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.add("show"); clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove("show"),3400); }
 function openModal(html, wide){ $("#modalBody").innerHTML=html; $("#modalBox").classList.toggle("wide", !!wide); $("#overlay").classList.add("open"); document.body.style.overflow="hidden"; const f=$("#modalBody input, #modalBody select, #modalBody button"); if(f) setTimeout(()=>f.focus(),50); }
-window.closeModal = () => { $("#overlay").classList.remove("open"); document.body.style.overflow=""; };
+window.closeModal = () => { $("#overlay").classList.remove("open"); document.body.style.overflow=""; stopHoldTimer(); };
 $("#closeModal").onclick = closeModal;
 $("#overlay").addEventListener("click", e => { if(e.target.id==="overlay") closeModal(); });
 document.addEventListener("keydown", e => { if(e.key==="Escape") closeModal(); });
@@ -600,55 +625,104 @@ window.openBooking = async id => {
   try {
     const data = await api("/api/doctors/" + id + "/availability?days=14");
     const doc = doctors.find(d=>d.id===id) || (await api("/api/doctors/"+id)).doctor;
-    BK = {doctor:doc, days:data.days, date:null, slot:null, serviceIndex:0, holdToken:null, consultationType:'clinic'};
+    BK = {doctor:doc, days:data.days, date:null, slot:null, serviceIndex:0, holdToken:null, holdExpiresAt:null, consultationType:'clinic'};
     await loadFamilyNames();
-    const dayOpts = data.days.map((d,i)=>`<option value="${i}">${esc(d.label)} — ${esc(d.date)}</option>`).join("");
     openModal(`
       <h2>حجز موعد</h2>
       <div class="sub">${esc(doc.name)} — ${esc(doc.spec)}<br>${esc(doc.clinic)} (${esc(doc.area)}) • الكشفية ${fmt(doc.fee)} تُدفع عند الحضور في العيادة</div>
       <label class="f" for="serviceSel">اختر الخدمة</label>
       <select id="serviceSel" onchange="pickService(this.value)">${(doc.services||[]).map((s,i)=>`<option value="${i}">${esc(s.name)} — ${fmt(s.price)} (${s.duration} دقيقة تقريباً)</option>`).join("")}</select>
       <label class="f" for="consultSel">نوع الاستشارة</label>
-      <select id="consultSel">
+      <select id="consultSel" onchange="updateBookingSummary()">
         <option value="clinic">🏥 في العيادة</option>
         ${(doc.teleconsult||[]).includes("video")?`<option value="video">📹 فيديو عن بُعد</option>`:""}
         ${(doc.teleconsult||[]).includes("phone")?`<option value="phone">📞 مكالمة هاتفية</option>`:""}
       </select>
       ${(doc.teleconsult||[]).length?'<div class="hint">يبقى وقت الحجز كما هو؛ عند اختيار «عن بُعد» ستتواصل معك العيادة في الموعد عبر الفيديو/الهاتف دون حضور.</div>':''}
-      <label class="f" for="daySel">اختر اليوم (مواعيد حقيقية من الجدول)</label>
-      <select id="daySel" onchange="pickDay(this.value)">${dayOpts}</select>
+      ${(doc.insurance||[]).length?`<label class="f" for="insSel">نوع التغطية التأمينية</label>
+      <select id="insSel" onchange="updateBookingSummary()">
+        <option value="">بدون تأمين (الدفع نقداً عند الحضور)</option>
+        ${(doc.insurance||[]).includes("خاص")?`<option value="خاص">🛡️ تأمين خاص</option>`:""}
+        ${(doc.insurance||[]).includes("حكومي")?`<option value="حكومي">🛡️ تأمين حكومي</option>`:""}
+      </select>
+      <div class="hint" id="insHint"></div>`:""}
+      <label class="f">اختر اليوم (مواعيد حقيقية من الجدول)</label>
+      <div class="daychips" id="dayChips">${data.days.map((d,i)=>`<button type="button" class="daychip ${d.free===0?"full":""}" ${d.free===0?"disabled":""} onclick="pickDay(${i})">${arDate(d.date)}<small>${d.free>0?(d.free===1?"موعد واحد متاح":d.free+" مواعيد متاحة"):"ممتلئ"}</small></button>`).join("")}</div>
       <label class="f">اختر الوقت المتاح</label><div class="slots" id="slots"></div>
       <div class="hint" id="holdHint" hidden></div>
       <button type="button" class="btn btn-sm btn-sec" style="margin-top:10px" onclick="joinWaitlist(${doc.id})">🔔 الوقت ممتلئ؟ انضم لقائمة الانتظار لهذا اليوم/الوقت</button>
       <datalist id="famList">${famOptions()}</datalist>
-      <label class="f" for="pName">اسم المريض</label><input id="pName" list="famList" autocomplete="name" value="${esc(me?me.name:"")}" placeholder="مثال: أحمد محمد علي">
-      <label class="f" for="pPhone">رقم الجوال (للتأكيد والتذكير)</label><input id="pPhone" inputmode="tel" autocomplete="tel" value="${esc(me?me.phone:"")}" placeholder="7xxxxxxxx أو +9677xxxxxxxx" onchange="maybeHold()">
+      <label class="f" for="pName">اسم المريض</label><input id="pName" list="famList" autocomplete="name" value="${esc(me?me.name:"")}" placeholder="مثال: أحمد محمد علي" oninput="updateBookingSummary()">
+      <label class="f" for="pPhone">رقم الجوال (للتأكيد والتذكير)</label><input id="pPhone" inputmode="tel" autocomplete="tel" value="${esc(me?me.phone:"")}" placeholder="7xxxxxxxx أو +9677xxxxxxxx" oninput="updateBookingSummary()" onchange="maybeHold()">
       <label class="f" for="pNote">ملاحظات (اختياري)</label><textarea id="pNote" rows="2" placeholder="سبب الزيارة أو الأعراض باختصار"></textarea>
       <label style="display:flex;gap:8px;align-items:flex-start;margin-top:16px;font-weight:700;line-height:1.8;cursor:pointer">
         <input type="checkbox" id="agreeTerms" style="width:auto;margin-top:6px">
         <span>أوافق على <button type="button" class="legal-btn" onclick="openLegal('terms')">شروط الاستخدام</button> و<button type="button" class="legal-btn" onclick="openLegal('privacy')">سياسة الخصوصية</button></span>
       </label>
       <div class="err" id="formErr"></div>
+      <div class="summary-box" id="bookSummary"></div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:18px;gap:10px;flex-wrap:wrap">
         <span class="fee" id="feeSpan">الكشفية: ${fmt((doc.services&&doc.services[0])?doc.services[0].price:doc.fee)}</span>
         <button class="btn" onclick="confirmBooking(${doc.id})">تأكيد الحجز ✓</button>
       </div>`);
-    if (data.days.length) { pickDay("0"); pickService("0"); } else { $("#slots").innerHTML='<span class="meta">لا مواعيد متاحة خلال 14 يوماً — جرّب لاحقاً أو تواصل واتساب مع العيادة</span>'; }
+    if (data.days.length) { const fi = data.days.findIndex(d=>d.free>0); pickDay(String(fi>=0?fi:0)); pickService("0"); } else { $("#slots").innerHTML='<span class="meta">لا مواعيد متاحة خلال 14 يوماً — جرّب لاحقاً أو تواصل واتساب مع العيادة</span>'; }
   } catch(e){ openModal(`<h2>تعذر التحميل</h2><p class="sub">${esc(e.message)}</p>`); }
 };
 window.pickDay = v => {
   const day = BK.days[parseInt(v,10)]; if(!day) return;
-  BK.date = day.date; BK.slot = null; BK.holdToken = null;
+  BK.date = day.date; BK.slot = null; BK.holdToken = null; BK.holdExpiresAt = null; stopHoldTimer();
   const hh=$("#holdHint"); if(hh) hh.hidden = true;
+  document.querySelectorAll("#dayChips .daychip").forEach((c,i)=>c.classList.toggle("sel", i===parseInt(v,10)));
   $("#slots").innerHTML = day.slots.map(s => `<button type="button" class="slot" ${s.available?"":"disabled"} onclick="pickSlot('${esc(s.time)}',this)">${esc(s.time)}</button>`).join("");
+  updateBookingSummary();
 };
-window.pickSlot = (t, el) => { BK.slot=t; document.querySelectorAll(".slot").forEach(x=>x.classList.remove("sel")); el.classList.add("sel"); maybeHold(); };
+window.pickSlot = (t, el) => { if (BK.holdToken && BK.slot !== t) { BK.holdToken = null; BK.holdExpiresAt = null; stopHoldTimer(); } BK.slot=t; document.querySelectorAll(".slot").forEach(x=>x.classList.remove("sel")); el.classList.add("sel"); maybeHold(); updateBookingSummary(); };
 window.pickService = v => {
   BK.serviceIndex = parseInt(v,10) || 0;
   const svc = (BK.doctor.services||[])[BK.serviceIndex];
   const f = $("#feeSpan");
   if (svc && f) f.textContent = "الكشفية: " + fmt(svc.price) + " • " + svc.duration + " دقيقة تقريباً";
+  updateBookingSummary();
 };
+// ---- Phase L2: booking summary + 15-min hold countdown ----
+function updateBookingSummary(){
+  const box = $("#bookSummary"); if (!box || !BK || !BK.doctor) return;
+  const doc = BK.doctor;
+  const svc = (doc.services||[])[BK.serviceIndex||0];
+  const full = svc ? svc.price : doc.fee;
+  const ins = (($("#insSel")||{}).value) || "";
+  const cov = ins ? Math.min(100, Math.max(0, parseInt(((doc.insurance_coverage||{})[ins]), 10) || 0)) : 0;
+  const payable = cov > 0 ? Math.round(full * (100 - cov) / 100) : full;
+  const insEl = $("#insHint");
+  if (insEl) insEl.innerHTML = ins ? (cov > 0 ? `🛡️ التغطية ${cov}% — تدفع فقط <b>${fmt(payable)}</b> من أصل ${fmt(full)}، والباقي على شركة التأمين.` : `🛡️ دفعتك عبر التأمين — ستُسوّى الرسوم (${fmt(full)}) مع شركة التأمين عند الحضور، وقد تدفع الفرق إن طلبته العيادة.`) : "";
+  const nameEl = $("#pName"); const name = nameEl ? nameEl.value.trim() : "";
+  const slotTxt = BK.date && BK.slot ? arDateTime(BK.date, BK.slot) : BK.date ? arDate(BK.date) + " — اختر الوقت" : "اختر اليوم والوقت";
+  const teleEl = $("#consultSel"); const tele = teleEl ? teleEl.value : "clinic";
+  box.innerHTML = `<b>📋 ملخص الحجز</b><br>👨‍⚕️ ${esc(doc.name)} — ${esc(doc.spec)} (${esc(doc.clinic)}، ${esc(doc.area)})<br>💊 ${svc ? esc(svc.name) + " — " : ""}${slotTxt}<br>📍 النوع: ${TELE_AR(tele) || "في العيادة"}${name ? `<br>👤 المريض: ${esc(name)}` : ""}${ins ? `<br>🛡️ التأمين: ${esc(ins)}${cov ? ` (تغطية ${cov}%)` : ""}` : ""}<br>💰 المستحق عند الحضور: <b class="pay">${fmt(payable)}</b>${cov > 0 ? ` <span class="meta">(من أصل ${fmt(full)})</span>` : ""}`;
+}
+let _holdTimer = null;
+function stopHoldTimer(){ if (_holdTimer) { clearInterval(_holdTimer); _holdTimer = null; } }
+function startHoldTimer(){
+  stopHoldTimer();
+  const tick = () => {
+    const h = $("#holdHint");
+    if (!h || !BK || !BK.holdExpiresAt) return;
+    const left = Math.max(0, Math.round((new Date(BK.holdExpiresAt).getTime() - Date.now()) / 1000));
+    if (left <= 0) {
+      stopHoldTimer(); BK.holdToken = null; BK.holdExpiresAt = null;
+      h.hidden = false;
+      h.innerHTML = "⏰ انتهى وقت الحجز المؤقت (15 دقيقة) — تم تحرير الوقت، أعد اختياره إن أردت المتابعة.";
+      toast("انتهى وقت الحجز المؤقت — أعد اختيار الوقت");
+      return;
+    }
+    const mm = Math.floor(left / 60), ss = String(left % 60).padStart(2, "0");
+    h.hidden = false;
+    h.innerHTML = `⏳ وقتك محجوز مؤقتاً — تبقّى <b>${mm}:${ss}</b> لإتمام الحجز`;
+  };
+  tick();
+  _holdTimer = setInterval(tick, 1000);
+}
+
 window.maybeHold = async () => {
   if (!BK || !BK.slot || BK.holdToken || !$("#pPhone")) return;
   const phone = $("#pPhone").value.trim();
@@ -656,8 +730,8 @@ window.maybeHold = async () => {
   try {
     const r = await post("/api/bookings/hold", {doctorId:BK.doctor.id, date:BK.date, slot:BK.slot, phone});
     BK.holdToken = r.holdToken;
-    const h = $("#holdHint");
-    if (h) { h.hidden=false; h.innerHTML="⏳ حجزنا لك هذا الوقت <b>15 دقيقة</b> بينما تكمل بياناتك."; }
+    BK.holdExpiresAt = r.expiresAt || null;
+    startHoldTimer();
   } catch(e){ if (e.status===409) toast(e.message); }
 };
 window.joinWaitlist = async doctorId => {
@@ -679,7 +753,7 @@ window.confirmBooking = async doctorId => {
   const agree = $("#agreeTerms"); if (agree && !agree.checked) return show("فضلاً وافق على شروط الاستخدام وسياسة الخصوصية لإتمام الحجز");
   if (BK.slot && !BK.holdToken) await maybeHold();
   try {
-    const res = await post("/api/bookings", {doctorId, patientName:name, phone, date:BK.date, slot:BK.slot, notes:$("#pNote").value, serviceIndex:BK.serviceIndex||0, holdToken:BK.holdToken||undefined, consultationType:($("#consultSel")?$("#consultSel").value:"clinic")});
+    const res = await post("/api/bookings", {doctorId, patientName:name, phone, date:BK.date, slot:BK.slot, notes:$("#pNote").value, serviceIndex:BK.serviceIndex||0, holdToken:BK.holdToken||undefined, insuranceType:((($("#insSel")||{}).value)||""), consultationType:($("#consultSel")?$("#consultSel").value:"clinic")});
     const a = res.appointment;
     try{ const refs=JSON.parse(localStorage.getItem("tabibi-refs")||"[]"); refs.unshift(a.ref); localStorage.setItem("tabibi-refs", JSON.stringify(refs.slice(0,20))); localStorage.setItem("tabibi-phone", a.phone);}catch(e){}
     const waMsg = `مرحباً، قمت بحجز موعد عبر طبيبي عدن.\nالرقم المرجعي: ${a.ref}\nالمريض: ${a.patient_name}\nالموعد: ${a.date} الساعة ${a.slot}\nفضلاً تأكيد الحجز.`;
@@ -687,6 +761,7 @@ window.confirmBooking = async doctorId => {
       <div class="ok">✓</div><h2>تم استلام حجزك بنجاح</h2>
       <p class="sub">${esc(a.patient_name)}، موعدك لدى ${esc(a.doctorName)}<br>${a.service_name?esc(a.service_name)+"<br>":""}${arDateTime(a.date, a.slot)}<br>${esc(a.clinic)} — ${esc(a.area)}<br>النوع: <b>${TELE_AR(a.consultation_type||"clinic")}</b></p>
       <div class="ref">رقم الحجز: ${esc(a.ref)}</div>
+      ${a.insurance_type?`<p class="sub">🛡️ الدفع عبر تأمين <b>${esc(a.insurance_type)}</b>${a.full_price!=null&&a.full_price!==a.price?` — السعر قبل التغطية ${fmt(a.full_price)}، والمستحق عليك ${fmt(a.price)}`:""}. تُسوّى بقية الرسوم مع شركة التأمين.</p>`:""}
       <p class="sub">حُفظت بيانات الحجز في النظام وتصل العيادة إشعاراً بها.<br>رسوم الكشفية ${fmt(a.price)} — يمكنك دفعها الآن إلكترونياً أو عند الحضور في العيادة.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button type="button" class="btn" onclick="payOnline('${esc(a.ref)}','${esc(a.phone)}')">💳 ادفع إلكترونياً الآن</button><button type="button" class="btn btn-sec" onclick="openThread('${esc(a.ref)}','${esc(a.phone)}')">💬 مراسلة العيادة ورفع مستندات</button></div>
       ${a.doctorWhatsapp?`<a class="btn btn-wa" href="${waLink(a.doctorWhatsapp, waMsg)}" target="_blank" rel="noopener">💬 تأكيد أسرع عبر واتساب العيادة</a>`:""}
@@ -708,7 +783,7 @@ function apptCard(a, canCancel){
   const phoneFor = esc(a.phone || (me?me.phone:""));
   return `<div class="appt">
     <div class="row"><b>${esc(a.doctorName)}</b> <span class="spec">${esc(a.doctorSpec)}</span> <span class="status st-${esc(a.status)}">${STATUS_AR[a.status]||esc(a.status)}</span> ${payChip}</div>
-    <div class="meta">📍 ${esc(a.clinic)} — ${esc(a.area)}<br>📅 ${arDateTime(a.date, a.slot)} • ${TELE_AR(a.consultation_type||"clinic")} • ${a.service_name?esc(a.service_name)+" — ":""}الكشفية ${fmt(a.price)}<br>رقم الحجز: <b>${esc(a.ref)}</b>${a.notes?`<br>ملاحظاتك: ${esc(a.notes)}`:""}</div>
+    <div class="meta">📍 ${esc(a.clinic)} — ${esc(a.area)}<br>📅 ${arDateTime(a.date, a.slot)} • ${TELE_AR(a.consultation_type||"clinic")} • ${a.service_name?esc(a.service_name)+" — ":""}الكشفية ${fmt(a.price)}${a.insurance_type?` • 🛡️ تأمين ${esc(a.insurance_type)}${a.full_price!=null&&a.full_price!==a.price?` (قبل التغطية ${fmt(a.full_price)})`:""}`:""}<br>رقم الحجز: <b>${esc(a.ref)}</b>${a.notes?`<br>ملاحظاتك: ${esc(a.notes)}`:""}</div>
     <div class="acts">${wa}${canCancel?`<button class="btn btn-sm btn-sec" onclick="openReschedule('${esc(a.ref)}',${a.doctor_id})">تعديل الموعد</button><button class="btn btn-sm btn-danger" onclick="cancelAppt('${esc(a.ref)}')">إلغاء الحجز</button>`:""}<button class="btn btn-sm btn-sec" onclick="openProfile(${a.doctor_id})">ملف الطبيب</button>${a.consultation_type==="video"&&a.status==="confirmed"?`<button type="button" class="btn btn-sm btn-sec" onclick="openCall('${esc(a.ref)}','${phoneFor}')">📹 انضم لمكالمة الفيديو</button>`:""}<button type="button" class="btn btn-sm btn-sec" onclick="openThread('${esc(a.ref)}','${phoneFor}')">💬 الرسائل والمستندات</button>${a.status==="completed"?`<button type="button" class="btn btn-sm btn-sec" onclick="openApptReview('${esc(a.ref)}',${a.doctor_id})">⭐ قيّم زيارتك</button>`:""}${(a.status!=="cancelled" && a.payment_status!=="paid_online" && a.payment_status!=="paid_at_clinic")?`<button type="button" class="btn btn-sm" onclick="payOnline('${esc(a.ref)}','${phoneFor}')">💳 دفع إلكتروني</button>`:""}</div>
   </div>`;
 }
@@ -978,6 +1053,11 @@ window.saveProfile = async ev => {
   const insurance = [];
   if (document.querySelector('input[name="insPrivate"]')?.checked) insurance.push("خاص");
   if (document.querySelector('input[name="insGov"]')?.checked) insurance.push("حكومي");
+  const insuranceCoverage = {};
+  const covP = parseInt(document.querySelector('input[name="insCovPrivate"]')?.value, 10);
+  const covG = parseInt(document.querySelector('input[name="insCovGov"]')?.value, 10);
+  if (!isNaN(covP) && covP > 0) insuranceCoverage["خاص"] = covP;
+  if (!isNaN(covG) && covG > 0) insuranceCoverage["حكومي"] = covG;
   const teleconsult = [];
   if (document.querySelector('input[name="teleVideo"]')?.checked) teleconsult.push("video");
   if (document.querySelector('input[name="telePhone"]')?.checked) teleconsult.push("phone");
@@ -988,7 +1068,7 @@ window.saveProfile = async ev => {
   const bookingWindowDays = parseInt(f.get("bwin"),10);
   const weekdaySlots = {};
   for (let d=0; d<=6; d++) { const inp=document.querySelector('input[name="wds-'+d+'"]'); if(!inp) continue; const arr=inp.value.split(/[,،]/).map(x=>x.trim()).filter(Boolean); if(arr.length) weekdaySlots[String(d)]=arr; }
-  try { await patch("/api/doctor/profile",{phone:f.get("phone"),whatsapp:f.get("whatsapp"),hours:f.get("hours"),address:f.get("address"),bio:f.get("bio"),qualifications:f.get("qualifications"),languages:String(f.get("languages")).split(/[,،]/).map(x=>x.trim()).filter(Boolean),services,insurance,teleconsult,fee:isNaN(fee)?undefined:fee,slots,workdays,capacityPerSlot:isNaN(capacityPerSlot)?undefined:capacityPerSlot,bookingWindowDays:isNaN(bookingWindowDays)?undefined:bookingWindowDays,weekdaySlots}); toast("تم حفظ بيانات العيادة والجدول ✓"); openDashboard(); loadDoctors(); }
+  try { await patch("/api/doctor/profile",{phone:f.get("phone"),whatsapp:f.get("whatsapp"),hours:f.get("hours"),address:f.get("address"),bio:f.get("bio"),qualifications:f.get("qualifications"),languages:String(f.get("languages")).split(/[,،]/).map(x=>x.trim()).filter(Boolean),services,insurance,insuranceCoverage,teleconsult,fee:isNaN(fee)?undefined:fee,slots,workdays,capacityPerSlot:isNaN(capacityPerSlot)?undefined:capacityPerSlot,bookingWindowDays:isNaN(bookingWindowDays)?undefined:bookingWindowDays,weekdaySlots}); toast("تم حفظ بيانات العيادة والجدول ✓"); openDashboard(); loadDoctors(); }
   catch(e){ toast(e.message); }
 };
 window.dashLabSample = async (ref, sampleStatus) => {
@@ -1647,6 +1727,11 @@ window.openDashboard = async () => {
             <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="insPrivate" ${(doc.insurance||[]).includes("خاص")?"checked":""}> 🛡️ أقبل التأمين الخاص</label>
             <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="insGov" ${(doc.insurance||[]).includes("حكومي")?"checked":""}> أقبل التأمين الحكومي</label>
           </div>
+          <div class="full" style="display:flex;gap:18px;flex-wrap:wrap;align-items:center">
+            <label class="chk" style="display:flex;gap:7px;align-items:center">نسبة تغطية التأمين الخاص % <input type="number" name="insCovPrivate" min="0" max="100" placeholder="مثال: 80" style="width:90px;padding:8px;border:1.5px solid var(--line);border-radius:10px" value="${(doc.insurance_coverage||{})["خاص"]||""}"></label>
+            <label class="chk" style="display:flex;gap:7px;align-items:center">نسبة تغطية التأمين الحكومي % <input type="number" name="insCovGov" min="0" max="100" placeholder="مثال: 50" style="width:90px;padding:8px;border:1.5px solid var(--line);border-radius:10px" value="${(doc.insurance_coverage||{})["حكومي"]||""}"></label>
+            <span class="meta">اتركها فارغة أو 0 إن لم تتفق على نسبة مع شركات التأمين — عندها يُحسب للمريض المبلغ الكامل مع توضيح أن التسوية عبر التأمين.</span>
+          </div>
           <div class="full" style="display:flex;gap:18px;flex-wrap:wrap">
             <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="teleVideo" ${(doc.teleconsult||[]).includes("video")?"checked":""}> 📹 استشارات فيديو عن بُعد</label>
             <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="telePhone" ${(doc.teleconsult||[]).includes("phone")?"checked":""}> 📞 استشارات هاتفية</label>
@@ -1937,6 +2022,7 @@ window.openLabBooking = async id => {
       <label class="f">اختر الفحوصات</label><div id="labTests">${tests}</div>
       <div class="hint" id="labTotalHint">المجموع: ${fmt(0)}</div>
       <label class="f" for="labDate">تاريخ السحب</label><input type="date" id="labDate" min="${today}" value="${today}" onchange="labRenderSlots()">
+      <div class="daychips" id="labDayChips"></div>
       <label class="f">الوقت المتاح</label><div id="labSlots" class="slots"><span class="meta">جارٍ تحميل الأوقات…</span></div>
       ${l.homeCollection?`<label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-weight:800"><input type="checkbox" id="labHome" style="width:auto" onchange="labHomeToggle()"> 🏠 سحب منزلي (يصل فني المختبر إليك)</label>
       <div id="labAddrWrap" hidden><label class="f" for="labAddr">عنوان السحب المنزلي بالتفصيل</label><textarea id="labAddr" rows="2" placeholder="المديرية — الحي — الشارع — رقم المنزل وأقرب علامة مميزة"></textarea></div>`:""}
@@ -1956,9 +2042,12 @@ window.labRenderSlots = () => {
   if(!box||!di) return;
   const day=(window._labAvail||[]).find(d=>d.date===di.value);
   window._labSel = { slot: null };
+  const chips=$("#labDayChips");
+  if (chips) chips.innerHTML=(window._labAvail||[]).map(d=>`<button type="button" class="daychip ${d.date===di.value?"sel":""} ${d.free===0?"full":""}" ${d.free===0?"disabled":""} onclick="pickLabDay('${esc(d.date)}')">${arDate(d.date)}<small>${d.free>0?(d.free===1?"موعد واحد متاح":d.free+" مواعيد متاحة"):"مغلق"}</small></button>`).join("");
   if(!day){ box.innerHTML='<span class="meta">المختبر مغلق في هذا اليوم أو خارج نافذة الحجز — اختر يوماً آخر</span>'; return; }
   box.innerHTML = day.slots.map(s=>`<button type="button" class="slot" ${s.available?"":"disabled"} onclick="window._labSel.slot='${esc(s.time)}';document.querySelectorAll('#labSlots .slot').forEach(x=>x.classList.remove('sel'));this.classList.add('sel')">${esc(s.time)}</button>`).join("") || '<span class="meta">لا أوقات في هذا اليوم</span>';
 };
+window.pickLabDay = iso => { const di=$("#labDate"); if(di) di.value=iso; labRenderSlots(); };
 window.labHomeToggle = () => { const cb=$("#labHome"), w=$("#labAddrWrap"); if(cb&&w) w.hidden=!cb.checked; };
 window.labTotal = () => {
   const idxs=[...document.querySelectorAll(".lab-test-cb:checked")].map(x=>parseInt(x.value,10));
@@ -2067,10 +2156,31 @@ window.submitPharmacyOrder = async pharmacyId => {
     toast("✓ تم إرسال الطلب "+o.ref);
   } catch(e){ show(e.message); }
 };
+// ---- Phase L2: visual status timelines for lab/pharmacy patient cards ----
+function tlHtml(steps, cur, bad){
+  if (bad) return `<div class="tl-bad">✗ ${esc(bad)}</div>`;
+  return `<div class="tl">${steps.map((s,i)=>`<div class="tl-step ${i<cur?"done":i===cur?"cur":""}"><span class="dot"></span>${esc(s)}</div>`).join("")}</div>`;
+}
+function labTimeline(o){
+  const steps = ["تم الاستلام","مؤكد","سحب العينة","جارٍ الفحص","النتيجة جاهزة","اكتمل"];
+  if (o.status === "cancelled") return tlHtml(steps, 0, "أُلغي هذا الطلب");
+  if (o.status === "no_show") return tlHtml(steps, 0, "لم يحضر المريض — أُلغي الطلب");
+  let cur = 0;
+  if (o.status === "confirmed") cur = o.sample_status === "in_analysis" ? 3 : o.sample_status === "received" ? 2 : 1;
+  else if (o.status === "completed") cur = o.sample_status === "ready" ? 6 : 4;
+  return tlHtml(steps, cur, "");
+}
+function pharmTimeline(o){
+  const steps = ["تم الاستلام","مؤكد","قيد التجهيز","تم التسليم"];
+  if (o.status === "cancelled") return tlHtml(steps, 0, "أُلغي هذا الطلب");
+  const idx = {pending:0, confirmed:1, preparing:2, delivered:4}[o.status];
+  return tlHtml(steps, idx === undefined ? 0 : idx, "");
+}
+
 function labOrderCard(o){
   const canC = o.status==="pending"||o.status==="confirmed";
   return `<div class="appt"><div class="row"><b>🧪 ${esc(o.labName||"مختبر")}</b> <span class="meta">${esc(o.ref)}</span> <span class="status st-${o.status==="cancelled"?"cancelled":o.status==="completed"?"confirmed":"pending"}">${LAB_STATUS_AR[o.status]||esc(o.status)}</span></div>
-  <div class="meta">📅 ${arDateTime(o.date, o.slot)} • ${o.homeCollection?`🏠 سحب منزلي${o.address?`<br>📍 العنوان: ${esc(o.address)}`:""}`:"حضور للمختبر"}${o.sample_status?`<br>${SAMPLE_AR[o.sample_status]||esc(o.sample_status)}`:""}<br>الفحوصات: ${esc((o.tests||[]).map(x=>x.name).join("، "))}<br>المجموع: ${fmt(o.total)} (يُدفع عند السحب)</div>
+  <div class="meta">📅 ${arDateTime(o.date, o.slot)} • ${o.homeCollection?`🏠 سحب منزلي${o.address?`<br>📍 العنوان: ${esc(o.address)}`:""}`:"حضور للمختبر"}${o.sample_status?`<br>${SAMPLE_AR[o.sample_status]||esc(o.sample_status)}`:""}<br>الفحوصات: ${esc((o.tests||[]).map(x=>x.name).join("، "))}<br>المجموع: ${fmt(o.total)} (يُدفع عند السحب)</div>${labTimeline(o)}
   <div class="acts">${o.status==="completed"?`<button type="button" class="btn btn-sm" onclick="openLabResults('${esc(o.ref)}',${o.lab_id})">📄 نتائجي والتقييم</button>`:""}${canC?`<button type="button" class="btn btn-sm btn-danger" onclick="cancelLabOrder('${esc(o.ref)}')">إلغاء الطلب</button>`:""}</div>
   </div>`;
 }
@@ -2078,7 +2188,7 @@ function pharmOrderCard(o){
   const canC = o.status==="pending";
   const total = o.quote_price!=null ? fmt(o.quote_price) : "بانتظار سعر الصيدلية";
   return `<div class="appt"><div class="row"><b>💊 ${esc(o.pharmacyName||"صيدلية")}</b> <span class="meta">${esc(o.ref)}</span> <span class="status st-${o.status==="delivered"?"confirmed":o.status==="cancelled"?"cancelled":"pending"}">${PHARM_STATUS_AR[o.status]||esc(o.status)}</span></div>
-  <div class="meta">${arDateTime((o.created_at||"").slice(0,10), (o.created_at||"").slice(11,16))} • ${o.delivery_method==="delivery"?"🛵 توصيل منزلي":"🏪 استلام من الفرع"} • الإجمالي: ${total}${o.status==="delivered" ? (o.paid ? ' • <span class="status st-confirmed">مدفوع ✓</span>' : " • الدفع نقداً عند الاستلام") : ""}${o.hasPrescription?" • 📎 وصفة مرفقة":""}<br>${esc(o.meds||"")}</div>
+  <div class="meta">${arDateTime((o.created_at||"").slice(0,10), (o.created_at||"").slice(11,16))} • ${o.delivery_method==="delivery"?"🛵 توصيل منزلي":"🏪 استلام من الفرع"} • الإجمالي: ${total}${o.status==="delivered" ? (o.paid ? ' • <span class="status st-confirmed">مدفوع ✓</span>' : " • الدفع نقداً عند الاستلام") : ""}${o.hasPrescription?" • 📎 وصفة مرفقة":""}<br>${esc(o.meds||"")}</div>${pharmTimeline(o)}
   <div class="acts">${o.status==="delivered"?`<button type="button" class="btn btn-sm" onclick="openPharmReview('${esc(o.ref)}',${o.pharmacy_id})">⭐ قيّم الصيدلية</button>`:""}${canC?`<button type="button" class="btn btn-sm btn-danger" onclick="cancelPharmacyOrder('${esc(o.ref)}')">إلغاء الطلب</button>`:""}</div>
   </div>`;
 }
@@ -3030,6 +3140,20 @@ $("#retryBtn").onclick = () => { if (state.favOnly){resetAll();} else loadDoctor
   if (labM) { switchTab("labs"); openLab(parseInt(labM[1], 10)); }
   const phM = location.search.match(/[?&]pharmacy=(\d+)/);
   if (phM) { switchTab("pharmacies"); openPharmacy(parseInt(phM[1], 10)); }
+  // ---- Phase L2: offline banner + PWA install prompt ----
+  const netBanner = $("#netBanner");
+  const setNet = () => { const on = navigator.onLine; if (netBanner) netBanner.hidden = on; if (!on) toast("انقطع الاتصال بالإنترنت — ستظهر لك رسالة عند أي محاولة"); };
+  window.addEventListener("offline", setNet);
+  window.addEventListener("online", () => { setNet(); toast("عاد الاتصال بالإنترنت ✓"); });
+  setNet();
+  let deferredInstall = null;
+  const isStandalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  const installDismissed = () => { try { const d = parseInt(localStorage.getItem("tabibi-install-dismiss") || "0", 10); return d > 0 && (Date.now() - d < 7 * 864e5); } catch(e) { return false; } };
+  window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); deferredInstall = e; if (!isStandalone && !installDismissed()) { const b = $("#installBar"); if (b) b.hidden = false; } });
+  window.installApp = async () => { if (!deferredInstall) return; deferredInstall.prompt(); try { await deferredInstall.userChoice; } catch(e) {} deferredInstall = null; const b = $("#installBar"); if (b) b.hidden = true; };
+  window.dismissInstall = () => { const b = $("#installBar"); if (b) b.hidden = true; try { localStorage.setItem("tabibi-install-dismiss", String(Date.now())); } catch(e) {} };
+  window.addEventListener("appinstalled", () => { const b = $("#installBar"); if (b) b.hidden = true; toast("تم تثبيت تطبيق طبيبي عدن على جوالك ✓"); });
+
   if ("serviceWorker" in navigator) { try { navigator.serviceWorker.register("/sw.js").catch(()=>{}); } catch(e) {} }
 })();
 </script>

@@ -110,6 +110,18 @@ function validateInsurance(input) {
   if (!out.every((x) => INSURANCE_TYPES.includes(x))) return { error: "أنواع التأمين المدعومة: خاص، حكومي" };
   return { insurance: out };
 }
+function validateInsuranceCoverage(input) {
+  if (input === undefined || input === null) return { coverage: null };
+  if (typeof input !== "object" || Array.isArray(input)) return { error: "نسب تغطية التأمين غير صالحة" };
+  const out = {};
+  for (const ty of INSURANCE_TYPES) {
+    if (input[ty] === undefined || input[ty] === null || input[ty] === "") continue;
+    const n = parseInt(input[ty], 10);
+    if (!Number.isInteger(n) || n < 0 || n > 100) return { error: `نسبة تغطية التأمين ${ty} يجب أن تكون بين 0 و100` };
+    if (n > 0) out[ty] = n;
+  }
+  return { coverage: out };
+}
 function validateTests(input) {
   if (input === undefined || input === null) return { tests: null };
   if (!Array.isArray(input) || !input.length || input.length > 20) return { error: "قائمة الفحوصات يجب أن تحتوي من فحص واحد إلى 20 فحصاً" };
@@ -270,7 +282,7 @@ function availability(doctor, wantDays = 7) {
       }
       return { time: slot, available };
     });
-    out.push({ date, label: dayLabel(date), weekday: d.getDay(), slots });
+    out.push({ date, label: dayLabel(date), weekday: d.getDay(), slots, free: slots.filter((s) => s.available).length, total: slots.length });
   }
   return out;
 }
@@ -300,7 +312,7 @@ function labAvailability(lab, wantDays = 7) {
       if (available && off === 0) { const h = slotHour(slot); if (h !== null && h <= adenHour()) available = false; }
       return { time: slot, available };
     });
-    out.push({ date, label: dayLabel(date), weekday: d.getDay(), slots });
+    out.push({ date, label: dayLabel(date), weekday: d.getDay(), slots, free: slots.filter((s) => s.available).length, total: slots.length });
   }
   return out;
 }
@@ -328,6 +340,7 @@ function enrichAppointment(a) {
     ...a, price: a.price ?? (d ? d.fee : 0),
     doctorName: d ? d.name : "", doctorSpec: d ? d.spec : "", clinic: d ? d.clinic : "",
     area: d ? d.area : "", address: d ? d.address : "", doctorPhone: d ? d.phone : "", doctorWhatsapp: d ? d.whatsapp : "",
+    insuranceType: a.insurance_type || "", fullPrice: a.full_price ?? a.price ?? (d ? d.fee : 0),
   };
 }
 
@@ -685,6 +698,14 @@ async function api(req, res, seg) {
     if (consultationType !== "clinic" && !(d.teleconsult || []).includes(consultationType)) return fail(req, res, 400, "هذا الطبيب لا يقدم هذه الاستشارة عن بُعد حالياً — اختر في العيادة");
     const paymentMethod = body.paymentMethod === undefined ? "cash" : cleanStr(body.paymentMethod, 20);
     if (!["cash", "wallet", "card"].includes(paymentMethod)) return fail(req, res, 400, "طريقة الدفع غير صالحة");
+    // Insurance (Phase L2): type must be accepted by the doctor; optional coverage % reduces the payable price.
+    const insuranceType = body.insuranceType === undefined ? "" : cleanStr(body.insuranceType, 20);
+    if (insuranceType && !INSURANCE_TYPES.includes(insuranceType)) return fail(req, res, 400, "نوع تأمين غير صالح");
+    if (insuranceType && !(d.insurance || []).includes(insuranceType)) return fail(req, res, 400, "هذا الطبيب لا يقبل هذا النوع من التأمين — اختر «بدون تأمين» أو نوعاً مقبولاً لديه");
+    const fullPrice = price;
+    const covMap = d.insurance_coverage || {};
+    const covPct = insuranceType ? Math.min(100, Math.max(0, parseInt(covMap[insuranceType], 10) || 0)) : 0;
+    if (covPct > 0) price = Math.round(fullPrice * (100 - covPct) / 100);
     // Hold + capacity enforcement: other patients' holds/appointments fill the slot up to capacity_per_slot.
     let holdRow = null;
     if (body.holdToken) {
@@ -699,7 +720,7 @@ async function api(req, res, seg) {
     let ref = bookingRef();
     let appt;
     for (let tries = 0; tries < 5; tries++) {
-      try { appt = store.createAppointment({ ref, doctorId: d.id, patientName: cleanStr(body.patientName, 80), phone, notes: cleanStr(body.notes, 500), date, slot, price, serviceName, paymentMethod, consultationType }); break; }
+      try { appt = store.createAppointment({ ref, doctorId: d.id, patientName: cleanStr(body.patientName, 80), phone, notes: cleanStr(body.notes, 500), date, slot, price, fullPrice, insuranceType, serviceName, paymentMethod, consultationType }); break; }
       catch (e) {
         if (e.code === "SLOT_TAKEN") return fail(req, res, 409, "عذراً، تم حجز هذا الوقت للتو — اختر وقتاً آخر", "SLOT_TAKEN");
         if (tries === 4) throw e;
@@ -1809,6 +1830,11 @@ async function api(req, res, seg) {
       if (v.error) return fail(req, res, 400, v.error);
       fields.insurance = v.insurance || [];
     }
+    if (body.insuranceCoverage !== undefined) {
+      const v = validateInsuranceCoverage(body.insuranceCoverage);
+      if (v.error) return fail(req, res, 400, v.error);
+      fields.insurance_coverage = v.coverage || {};
+    }
     if (body.teleconsult !== undefined) {
       const arr = Array.isArray(body.teleconsult) ? body.teleconsult : [body.teleconsult];
       const tele = [...new Set(arr.map((x) => cleanStr(x, 20)).filter(Boolean))];
@@ -2062,6 +2088,7 @@ async function api(req, res, seg) {
       }
       if (body.services !== undefined) { const c = validateServices(body.services); if (c.error) return fail(req, res, 400, c.error); f.services = c.services; }
       if (body.insurance !== undefined) { const c = validateInsurance(body.insurance); if (c.error) return fail(req, res, 400, c.error); f.insurance = c.insurance; }
+      if (body.insuranceCoverage !== undefined) { const c = validateInsuranceCoverage(body.insuranceCoverage); if (c.error) return fail(req, res, 400, c.error); f.insurance_coverage = c.coverage || {}; }
       if (body.teleconsult !== undefined) {
         const ta = Array.isArray(body.teleconsult) ? [...new Set(body.teleconsult.map((x) => cleanStr(x, 20)).filter(Boolean))] : [];
         if (!ta.every((x) => ["video", "phone"].includes(x))) return fail(req, res, 400, "أنواع الاستشارة عن بُعد المدعومة: video، phone");
@@ -2316,7 +2343,7 @@ const MANIFEST = {
   ],
 };
 const SW_JS = `
-const CACHE = "tabibi-v10";
+const CACHE = "tabibi-v11";
 const SHELL = ["/", "/icon.svg", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
