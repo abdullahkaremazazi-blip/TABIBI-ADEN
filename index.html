@@ -64,7 +64,7 @@
   .toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
   .toolbar select,.toolbar .count{background:#fff;border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-family:inherit;font-weight:700;font-size:14px}
   /* cards */
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:18px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));gap:18px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:20px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;transition:transform .15s, box-shadow .15s}
   .card:hover{transform:translateY(-3px);box-shadow:0 16px 36px rgba(14,124,107,.16)}
   .card-top{display:flex;gap:14px;align-items:center}
@@ -377,9 +377,9 @@ function confirmBooking(){
     <div class="success-box">
       <div class="ok">✓</div>
       <h2>تم استلام حجزك بنجاح</h2>
-      <p class="sub" style="margin:8px 0 0">${name}، موعدك مع ${currentDoctor.name}<br>${dayLabel} • الساعة ${selectedSlot}<br>${currentDoctor.clinic} — ${currentDoctor.area}</p>
+      <p class="sub" style="margin:8px 0 0">${esc(name)}، موعدك مع ${currentDoctor.name}<br>${dayLabel} • الساعة ${selectedSlot}<br>${currentDoctor.clinic} — ${currentDoctor.area}</p>
       <div class="ref">رقم الحجز: ${ref}</div>
-      <p class="sub">سنتصل بك على ${phone} لتأكيد الحجز نهائياً.<br>فضلاً احضر قبل الموعد بـ 15 دقيقة مع نتائج الفحوصات السابقة إن وجدت.</p>
+      <p class="sub">سنتصل بك على ${esc(phone)} لتأكيد الحجز نهائياً.<br>فضلاً احضر قبل الموعد بـ 15 دقيقة مع نتائج الفحوصات السابقة إن وجدت.</p>
       <button class="btn" onclick="closeBooking()" type="button">تم، شكراً</button>
     </div>`;
   toast("✓ تم تأكيد الحجز — رقمك المرجعي " + ref);
@@ -420,4 +420,6 @@ $("#statSpecs").textContent = new Set(DOCTORS.map(d=>d.spec)).size;
 saveFavs(); buildChips(); render();
 </script>
 </body>
+</html>
+dy>
 </html>
