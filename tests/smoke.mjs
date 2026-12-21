@@ -1304,4 +1304,45 @@ step("admin login + stats + slot validation + create doctor OK");
   step("pharmacy reminder + patient file OK");
 }
 
+// 23) Phase K3: pharmacy receptionist — ops access without finance/inventory/settings; immediate demotion
+{
+  const pharmListK3 = (await call("GET", "/api/pharmacies?limit=100")).json.pharmacies;
+  const pharmK3 = pharmListK3.find((x) => x.phone === "770300055");
+  assert.ok(pharmK3, "§22 pharmacy must be listed");
+  await login("770000000");
+  r = await call("POST", "/api/pharmacy/staff", { pharmacyId: pharmK3.id, phone: "771234567", name: "موظف استقبال K3" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const staffIdK3 = r.json.staff.id;
+  r = await call("POST", "/api/pharmacy/staff", { pharmacyId: pharmK3.id, phone: "771234567", name: "موظف مكرر" });
+  assert.equal(r.status, 409, "duplicate pharmacy staff phone must be rejected");
+  step("pharmacy staff: added, duplicates blocked");
+
+  await login("771234567"); // cached session; server resolves pharmacy staff per-request
+  r = await call("GET", "/api/me");
+  assert.equal(r.json.user.pharmacyStaff, true, "staff resolves as pharmacy receptionist");
+  assert.equal(r.json.user.role, "pharmacy");
+  r = await call("GET", "/api/pharmacy/orders?scope=today");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("GET", `/api/pharmacy/finance?pharmacyId=${pharmK3.id}`);
+  assert.equal(r.status, 403, "staff must not access finance");
+  r = await call("PATCH", "/api/pharmacy/profile", { hours: "9ص – 9م" });
+  assert.equal(r.status, 403, "staff must not edit pharmacy profile");
+  r = await call("POST", "/api/pharmacy/medicines", { name: "دواء ممنوع", price: 100, stock: 1 });
+  assert.equal(r.status, 403, "staff must not write medicines/inventory");
+  r = await call("POST", "/api/pharmacy/staff", { phone: "779999999", name: "موظف ثانٍ" });
+  assert.equal(r.status, 403, "staff must not manage staff");
+  r = await call("GET", "/api/pharmacy/summary");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.summary.unpaidAmount, 0, "staff summary money fields zeroed");
+  step("pharmacy receptionist: ops access works, finance/inventory/settings/staff-management blocked");
+
+  await login("770000000");
+  r = await call("DELETE", `/api/pharmacy/staff/${staffIdK3}`);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  await login("771234567");
+  r = await call("GET", "/api/pharmacy/orders?scope=today");
+  assert.equal(r.status, 403, "removed receptionist loses pharmacy access immediately");
+  step("pharmacy receptionist removal demotes access immediately");
+}
+
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

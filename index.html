@@ -789,7 +789,7 @@ window.lookupGuest = async () => {
 function updateAuthUI(){
   const b=$("#authBtn"), dash=$("#dashBtn");
   if (me) {
-    const roleAr = me.role==="admin"?"مشرف":me.role==="doctor"?"طبيب":me.role==="secretary"?"استقبال العيادة":me.role==="lab"?"مختبر":me.role==="pharmacy"?"صيدلية":"مريض";
+    const roleAr = me.role==="admin"?"مشرف":me.role==="doctor"?"طبيب":me.role==="secretary"?"استقبال العيادة":me.role==="lab"?"مختبر":me.role==="pharmacy"?(me.pharmacyStaff?"موظف استقبال":"صيدلية"):"مريض";
     b.textContent = "👤 " + (me.name||me.phone) + " ("+roleAr+") — خروج";
     b.classList.add("logged");
     dash.textContent = me.role==="admin"?"🛡️ لوحة الإدارة":me.role==="lab"?"🧪 لوحة المختبر":me.role==="pharmacy"?"💊 لوحة الصيدلية":"لوحتي";
@@ -1359,7 +1359,7 @@ async function loadPharmStats() {
   try {
     const s = (await api("/api/pharmacy/summary")).summary;
     const card = (v, l) => `<div class="stat-card"><b>${v}</b><span>${l}</span></div>`;
-    box.innerHTML = card(s.pending, "بانتظار المراجعة") + card(s.preparing, "قيد التجهيز") + card(s.todayOrders, "طلبات اليوم") + card(s.todayDelivery, "توصيل اليوم") + card(s.lowStock, "أدوية منخفضة المخزون") + card(s.unpaidDelivered, "مسلّمة غير محصّلة");
+    box.innerHTML = card(s.pending, "بانتظار المراجعة") + card(s.preparing, "قيد التجهيز") + card(s.todayOrders, "طلبات اليوم") + card(s.todayDelivery, "توصيل اليوم") + card(s.lowStock, "أدوية منخفضة المخزون") + (me.pharmacyStaff ? "" : card(s.unpaidDelivered, "مسلّمة غير محصّلة"));
   } catch (e) { box.innerHTML = ""; }
 }
 async function refreshPharmacyDashboard() { await Promise.all([loadPharmOrdersList(), loadPharmStats()]); refreshPharmacyBadge(); }
@@ -1429,6 +1429,41 @@ window.copyPharmLink = async () => {
   const url = location.origin + "/pharmacy/" + me.pharmacyId;
   try { await navigator.clipboard.writeText(url); toast("تم نسخ رابط صيدليتك ✓ شاركه مع مرضاك"); }
   catch (e) { prompt("انسخ رابط صيدليتك وشاركه:", url); }
+};
+
+// ---- Phase K3: pharmacy receptionist + printable orders sheet ------------------
+window.loadPharmStaffList = async () => {
+  const box = $("#pharmStaffList"); if (!box) return;
+  try {
+    const data = await api("/api/pharmacy/staff");
+    box.innerHTML = data.staff.length ? data.staff.map(s => `<div class="appt" style="margin-top:6px"><div class="row"><b>${esc(s.name)}</b> <span dir="ltr">${esc(s.phone)}</span></div><div class="acts"><button type="button" class="btn btn-sm btn-danger" onclick="removePharmStaff(${s.id})">إزالة الموظف</button></div></div>`).join("") : '<p class="sub">لا موظفين بعد — أضف أول موظف استقبال بالأسفل.</p>';
+  } catch (e) { box.innerHTML = `<p class="sub">${esc(e.message)}</p>`; }
+};
+window.addPharmStaff = async ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try { await post("/api/pharmacy/staff", { phone: String(f.get("sphone") || "").trim(), name: String(f.get("sname") || "").trim() }); toast("أُضيف الموظف ✓ اطلب منه تسجيل الدخول برقم جواله ليصل للوحة"); ev.target.reset(); loadPharmStaffList(); }
+  catch (e) { toast(e.message); }
+};
+window.removePharmStaff = async id => {
+  if (!confirm("إزالة هذا الموظف؟ سيفقد الوصول إلى لوحة الصيدلية فوراً.")) return;
+  try { await del("/api/pharmacy/staff/" + id); toast("أُزيل الموظف من الصيدلية"); loadPharmStaffList(); }
+  catch (e) { toast(e.message); }
+};
+window.printPharmSheet = async () => {
+  try {
+    const data = await api("/api/pharmacy/orders?scope=today&limit=200");
+    const rowsAll = data.orders.filter(o => o.status !== "cancelled");
+    const rows = rowsAll.map(o => `<tr><td>${esc((o.created_at || "").slice(11, 16))}</td><td>${esc(o.patient_name || "")}</td><td>${esc(o.phone || "")}</td><td>${esc(o.meds || "")}</td><td>${o.delivery_method === "delivery" ? "🛵 " + esc(o.address || "") : "استلام من الفرع"}</td><td>${o.quote_price != null ? fmt(o.quote_price) : "—"}</td><td>${PHARM_STATUS_AR[o.status] || esc(o.status)}</td></tr>`).join("");
+    const pa = $("#printArea");
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Aden", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    pa.innerHTML = `<h2>💊 ورقة طلبات اليوم — ${esc(me.name || "الصيدلية")}</h2><p>التاريخ: ${today} • طلبات غير ملغاة: ${rowsAll.length}</p><table class="print-table"><thead><tr><th>الوقت</th><th>المريض</th><th>الجوال</th><th>الأدوية</th><th>المكان</th><th>الإجمالي</th><th>الحالة</th></tr></thead><tbody>${rows || '<tr><td colspan="7">لا طلبات اليوم</td></tr>'}</tbody></table><p>تحقق من الوصفات المرفقة للأدوية الموصوفة قبل الصرف.</p>`;
+    pa.hidden = false;
+    const done = () => { pa.hidden = true; pa.innerHTML = ""; };
+    window.addEventListener("afterprint", done, { once: true });
+    setTimeout(done, 60000);
+    window.print();
+  } catch (e) { toast(e.message); }
 };
 
 window.openDashboard = async () => {
@@ -1626,10 +1661,11 @@ window.openDashboard = async () => {
       const pharm = pharmRes.pharmacy;
       const medsRows = (medsRes.medicines||[]).map(medRow).join("");
       PHARMS.scope = "today"; PHARMS.q = ""; PHARMS.status = ""; PHARMS.page = 1;
-      openModal(`<h2>💊 لوحة صيدلية ${esc(pharm.name)}</h2>
+      openModal(`<h2>💊 لوحة صيدلية ${esc(pharm.name)}${me.pharmacyStaff ? ' <span class="status st-pending">موظف استقبال</span>' : ""}</h2>
       <div class="sub">${esc(pharm.area)} — راجع الطلبات بالتبويبات، أدخل السعر الإجمالي عند التأكيد، ولا تصرف دواءً موصوفاً دون وصفة سارية. أكّد تحصيل كل طلب مسلّم.</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
         <button type="button" class="btn btn-sm" onclick="copyPharmLink()">🔗 نسخ رابط الصيدلية لمرضاي</button>
+        <button type="button" class="btn btn-sm btn-sec" onclick="printPharmSheet()">🖨️ طباعة ورقة الطلبات</button>
         <a class="btn btn-sm btn-sec" href="/pharmacy/${pharm.id}" target="_blank" rel="noopener">👁️ معاينة صفحتي العامة</a>
       </div>
       <div id="pharmStats" class="stat-grid"></div>
@@ -1666,6 +1702,14 @@ window.openDashboard = async () => {
         <div class="sub">«تنبيه ≤» هو حد المخزون المنخفض: يظهر تنبيه في اللوحة وملخصها عندما تنزل الكمية عنه أو تساويه.</div>
         <div id="medList" style="margin-top:10px">${medsRows||'<p class="sub">لا أدوية بالمخزون بعد — أضف أول دواء.</p>'}</div>
         <button type="button" class="btn btn-sm btn-sec" onclick="addMedRow()">+ إضافة دواء</button>
+        <h3 style="margin:20px 0 8px">👥 موظفو الاستقبال</h3>
+        <div class="sub">موظف الاستقبال يدير الطلبات والوصفات والتجهيز والتحصيل من اللوحة، دون الوصول إلى المالية والمخزون وبيانات الصيدلية. بعد الإضافة اطلب منه تسجيل الدخول برقم جواله.</div>
+        <div id="pharmStaffList"><p class="sub">جارٍ تحميل الموظفين…</p></div>
+        <form onsubmit="addPharmStaff(event)" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+          <input name="sphone" inputmode="tel" placeholder="جوال الموظف 7xxxxxxxx" required style="flex:1;min-width:150px;border:1.5px solid var(--line);border-radius:12px;padding:11px">
+          <input name="sname" placeholder="اسم الموظف" required style="flex:1;min-width:140px;border:1.5px solid var(--line);border-radius:12px;padding:11px">
+          <button class="btn btn-sm" type="submit">إضافة موظف</button>
+        </form>
         <h3 style="margin:20px 0 8px">⚙️ بيانات صيدليتي</h3>
         <form onsubmit="savePharmProfile(event)"><div class="form2">
           <div><label class="f">جوال الصيدلية</label><input name="phone" inputmode="tel" value="${esc(pharm.phone||"")}"></div>
@@ -1679,6 +1723,8 @@ window.openDashboard = async () => {
       </details>`, true);
       loadPharmStats(); loadPharmOrdersList();
       { const fEl = $("#pharmFinFrom"), tEl = $("#pharmFinTo"); const fmtD = d => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Aden", year: "numeric", month: "2-digit", day: "2-digit" }).format(d); if (fEl) fEl.value = fmtD(new Date(Date.now() - 29 * 864e5)); if (tEl) tEl.value = fmtD(new Date()); loadPharmFinance(); }
+      if (me.pharmacyStaff) { const pd = $("#pharmProfileDetails"); if (pd) pd.remove(); const fd = $("#pharmFinDetails"); if (fd) fd.remove(); }
+      else loadPharmStaffList();
       if (PHARMS.timer) clearInterval(PHARMS.timer);
       PHARMS.timer = setInterval(() => { const list=$("#pharmOrderList"); if(!list || !$("#overlay").classList.contains("open")) return; const ae=document.activeElement; if(ae && $("#modalBody").contains(ae) && ["INPUT","TEXTAREA","SELECT"].includes(ae.tagName)) return; refreshPharmacyDashboard(); }, 45000);
     }
