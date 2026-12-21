@@ -1532,7 +1532,7 @@ step("admin login + stats + slot validation + create doctor OK");
   const swRes = await fetch(BASE + "/sw.js");
   assert.equal(swRes.status, 200);
   const swText = await swRes.text();
-  assert.ok(swText.includes('const CACHE = "tabibi-v15"'), "SW must be v15");
+  assert.ok(swText.includes('const CACHE = "tabibi-v16"'), "SW must be v15");
   assert.ok(swText.includes('cache: "no-cache"'), "SW must bypass HTTP cache for HTML");
   const idxRes = await fetch(BASE + "/");
   assert.equal(idxRes.status, 200);
@@ -1541,7 +1541,18 @@ step("admin login + stats + slot validation + create doctor OK");
   const idxText = await idxRes.text();
   assert.ok(idxText.includes("@media(max-width:1024px)"), "1024px hamburger media query must be served");
   assert.ok(idxText.includes('id="burgerBtn"'), "burger button must be served");
-  step("Freshness: SW v15 + HTML cache-bypass + no-store index + 1024px media query served");
+  step("Freshness: SW v16 + HTML cache-bypass + no-store index + 1024px media query served");
+
+  // ---- §30 Audit fixes: call-secret fail-closed guard (marker), timeline scroll, unified-search SVG ----
+  const homeRes6 = await fetch(BASE + "/");
+  const homeText6 = await homeRes6.text();
+  assert.equal(homeRes6.status, 200);
+  assert.ok(homeText6.includes(".tl{display:flex;align-items:flex-start;margin:10px 2px 2px;overflow-x:auto"), "timeline must scroll horizontally on narrow screens");
+  assert.ok(homeText6.includes('class="u-search-ico"'), "unified search must use SVG icon");
+  assert.ok(!homeText6.includes("🔎 بحث شامل"), "search emoji must be replaced by SVG");
+  const callBad = await fetch(BASE + "/call/ADN-00000000?k=x");
+  assert.equal(callBad.status, 404, "invalid call ref still 404 (guard must not break normal flow)");
+  step("Audit fixes: timeline overflow contained, unified-search SVG, call route intact");
 }
 
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

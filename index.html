@@ -146,7 +146,7 @@
   .daychip.full{opacity:.45}
   .summary-box{background:#f2f7f5;border:1.5px dashed var(--teal);border-radius:14px;padding:12px 14px;margin-top:14px;font-size:14px;line-height:2}
   .summary-box b.pay{color:var(--teal-dark);font-size:16px}
-  .tl{display:flex;align-items:flex-start;margin:10px 2px 2px}
+  .tl{display:flex;align-items:flex-start;margin:10px 2px 2px;overflow-x:auto;padding-bottom:4px}
   .tl-step{flex:1;text-align:center;font-size:11px;font-weight:700;color:#9db3ac;min-width:56px;position:relative;padding-top:17px}
   .tl-step::before{content:"";position:absolute;top:5px;right:-50%;left:50%;height:3px;background:#dce9e5;border-radius:2px}
   .tl-step:first-child::before{display:none}
@@ -267,7 +267,7 @@
       </div>
       <button class="btn" type="submit">ابحث الآن</button>
     </form>
-    <div style="margin-top:12px"><button type="button" class="btn btn-sec" onclick="openUnifiedSearch()">🔎 بحث شامل — طبيب أو دواء أو فحص في مكان واحد</button></div>
+    <div style="margin-top:12px"><button type="button" class="btn btn-sec" onclick="openUnifiedSearch()"><svg class="u-search-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true" style="vertical-align:-3px"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg> بحث شامل — طبيب أو دواء أو فحص في مكان واحد</button></div>
     <div class="stats">
       <div class="stat"><b id="statDoctors">…</b><span>طبيب وطبيبة</span></div>
       <div class="stat"><b id="statSpecs">…</b><span>تخصص طبي</span></div>
@@ -848,7 +848,7 @@ window.shareAppt = ref => {
 window.reorderLab = (ref, labId) => openLabBooking(labId, window._labReorder[ref] || []);
 window.reorderPharm = (ref, pharmId) => openPharmacyOrder(pharmId, window._pharmReorder[ref] || "");
 window.openUnifiedSearch = pre => {
-  openModal(`<h2>🔎 بحث شامل</h2><div class="sub">ابحث عن طبيب أو دواء أو فحص تحاليل في كل المنشآت — من مكان واحد.</div>
+  openModal(`<h2><svg class="u-search-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true" style="vertical-align:-3px"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg> بحث شامل</h2><div class="sub">ابحث عن طبيب أو دواء أو فحص تحاليل في كل المنشآت — من مكان واحد.</div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><input id="uQ" type="search" placeholder="مثال: بنادول، سكري، طبيب قلب…" style="flex:2;min-width:200px;border:1.5px solid var(--line);border-radius:12px;padding:11px" value="${esc(pre || "")}" onkeydown="if(event.key==='Enter'){event.preventDefault();runUnifiedSearch();}"><button type="button" class="btn" onclick="runUnifiedSearch()">ابحث</button></div>
   <div id="uResults"><p class="sub" style="margin-top:12px">اكتب كلمة البحث ثم اضغط «ابحث» لترى النتائج من الأطباء والأدوية والمختبرات معاً.</p></div>`, true);
   if (pre) runUnifiedSearch();

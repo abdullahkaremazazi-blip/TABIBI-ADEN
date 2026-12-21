@@ -2347,7 +2347,7 @@ const MANIFEST = {
   ],
 };
 const SW_JS = `
-const CACHE = "tabibi-v15";
+const CACHE = "tabibi-v16";
 const SHELL = ["/", "/icon.svg", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -2568,6 +2568,7 @@ const server = http.createServer(async (req, res) => {
         res.end(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escHtml(title)}</title><style>body{font-family:system-ui,sans-serif;background:#f4f7f5;color:#14302a;margin:0;padding:18px}.card{max-width:880px;margin:0 auto;background:#fff;border-radius:16px;padding:20px;box-shadow:0 4px 24px rgba(0,0,0,.08)}iframe{width:100%;height:540px;border:0;border-radius:12px;background:#0b2b23}h1{font-size:20px;margin-top:0}.meta{color:#5b6b66}</style></head><body><div class="card">${bodyHtml}</div></body></html>`);
       };
       const appt = store.getAppointmentByRef(ref);
+      if (!callSecret()) return page("المكالمات غير مهيأة", "<h1>📹 مكالمات الفيديو غير مهيأة حالياً</h1><p>خدمة مكالمات الفيديو غير مضبوطة على الخادم بعد (سر المكالمات مفقود). تواصل مع العيادة لترتيب الاستشارة.</p>", 503);
       if (!appt || k !== callToken(ref) || appt.consultation_type !== "video") return page("رابط غير صالح", "<h1>🔒 رابط المكالمة غير صالح</h1><p>تأكد من الرابط الكامل المرسل إليك في رسالة التأكيد.</p>", 404);
       const d = store.getDoctor(appt.doctor_id);
       if (appt.status === "cancelled") return page("حجز ملغي", "<h1>هذا الحجز ملغي</h1><p>أُلغي الحجز " + escHtml(ref) + " — لن تتم المكالمة. يمكنك الحجز مجدداً من طبيبي عدن.</p>");
