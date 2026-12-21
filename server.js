@@ -2347,7 +2347,7 @@ const MANIFEST = {
   ],
 };
 const SW_JS = `
-const CACHE = "tabibi-v14";
+const CACHE = "tabibi-v15";
 const SHELL = ["/", "/icon.svg", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -2360,7 +2360,8 @@ self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET" || url.pathname.startsWith("/api/")) return;
   e.respondWith((async () => {
     try {
-      const fresh = await fetch(e.request);
+      const isHTML = e.request.mode === "navigate" || url.pathname === "/" || url.pathname.endsWith(".html");
+      const fresh = isHTML ? await fetch(e.request, { cache: "no-cache" }) : await fetch(e.request);
       const copy = fresh.clone();
       caches.open(CACHE).then((c) => c.put(e.request, copy));
       return fresh;
@@ -2594,7 +2595,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === "/" || pathname === "/index.html") {
       fs.readFile(path.join(ROOT, "index.html"), (err, data) => {
         if (err) { res.writeHead(500); return res.end("500"); }
-        const headers = { "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache" };
+        const headers = { "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache, no-store, must-revalidate" };
         let body = data;
         if ((req.headers["accept-encoding"] || "").includes("gzip") && data.length > 1024) { body = zlib.gzipSync(data); headers["Content-Encoding"] = "gzip"; }
         headers["Content-Length"] = body.length;

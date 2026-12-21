@@ -1527,6 +1527,21 @@ step("admin login + stats + slot validation + create doctor OK");
   assert.equal((homeText5.match(/id="authBtn"/g) || []).length, 1, "authBtn must exist exactly once");
   assert.equal((homeText5.match(/id="mineBtn"/g) || []).length, 1, "mineBtn must exist exactly once");
   step("UI polish: hamburger header, emergency dot inline, SVG search icons, appearance-none select, delayed compact install bar");
+
+  // ---- §29 Freshness: SW v15 network-first HTML bypass + no-store index ----
+  const swRes = await fetch(BASE + "/sw.js");
+  assert.equal(swRes.status, 200);
+  const swText = await swRes.text();
+  assert.ok(swText.includes('const CACHE = "tabibi-v15"'), "SW must be v15");
+  assert.ok(swText.includes('cache: "no-cache"'), "SW must bypass HTTP cache for HTML");
+  const idxRes = await fetch(BASE + "/");
+  assert.equal(idxRes.status, 200);
+  const cc = idxRes.headers.get("cache-control") || "";
+  assert.ok(cc.includes("no-store"), "index must be no-store, got: " + cc);
+  const idxText = await idxRes.text();
+  assert.ok(idxText.includes("@media(max-width:1024px)"), "1024px hamburger media query must be served");
+  assert.ok(idxText.includes('id="burgerBtn"'), "burger button must be served");
+  step("Freshness: SW v15 + HTML cache-bypass + no-store index + 1024px media query served");
 }
 
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");
