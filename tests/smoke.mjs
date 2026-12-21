@@ -429,4 +429,109 @@ step("admin login + stats + slot validation + create doctor OK");
   step("patient mine shows delivered pharmacy order");
 }
 
+
+// 13) Phase E: lab results, pharmacy inventory + alternatives, facility ratings, finance export
+{
+  // Medicine availability search over seeded inventory (alternatives resolved)
+  r = await call("GET", "/api/medicines?q=" + encodeURIComponent("بنادول"));
+  assert.equal(r.status, 200, JSON.stringify(r.json).slice(0, 200));
+  assert.ok(r.json.count >= 1 && r.json.medicines.every((m) => m.available));
+  assert.ok(r.json.medicines.some((m) => (m.alternatives || []).length >= 1), "seeded alternatives must resolve");
+  step("medicine search across pharmacies OK (count=" + r.json.count + ", alternatives resolved)");
+
+  await login(adminPhone);
+  r = await call("POST", "/api/admin/labs", { name: "مختبر مرحلة E", area: "المعلا", phone: "770200077", hours: "8ص – 8م", homeCollection: true, tests: [{ name: "فحص المرحلة E", price: 6000, fasting: false }, { name: "فحص ثانٍ", price: 2000, fasting: false }] });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const labE = r.json.lab;
+  r = await call("POST", "/api/admin/pharmacies", { name: "صيدلية مرحلة E", area: "كريتر", phone: "770300077", hours: "8ص – 11م", delivery: true, deliveryFee: 1000 });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const pharmE = r.json.pharmacy;
+
+  // Lab result journey: book -> complete -> upload (fake rejected) -> patient downloads -> review
+  const dSlotE = await pickFreeSlot(doctor.id);
+  cookie = "";
+  r = await call("POST", "/api/lab-orders", { labId: labE.id, patientName: "مريض اختبار", phone: "771234567", date: dSlotE.date, slot: labE.slots[1], testIndexes: [0] });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const labRefE = r.json.order.ref;
+  r = await call("POST", `/api/labs/${labE.id}/reviews`, { patientName: "مريض اختبار", phone: "771234567", rating: 5, orderRef: labRefE });
+  assert.equal(r.status, 403, "review before completion must be rejected");
+  await login(labE.phone);
+  r = await call("PATCH", `/api/lab-orders/${labRefE}/status`, { status: "confirmed" }); assert.equal(r.status, 200);
+  r = await call("PATCH", `/api/lab-orders/${labRefE}/status`, { status: "completed" }); assert.equal(r.status, 200);
+  const pdfE = Buffer.from("%PDF-1.4\n% lab report E\n").toString("base64");
+  r = await call("POST", `/api/lab-orders/${labRefE}/results`, { fileName: "مزيف.pdf", mime: "application/pdf", dataBase64: Buffer.from("not a pdf").toString("base64") });
+  assert.equal(r.status, 400, "fake report must be rejected");
+  r = await call("POST", `/api/lab-orders/${labRefE}/results`, { fileName: "تقرير-E.pdf", mime: "application/pdf", dataBase64: pdfE, note: "النتيجة طبيعية" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.ok(!("storage_key" in r.json.result), "result storage_key must never leak");
+  const resultIdE = r.json.result.id;
+  cookie = "";
+  r = await call("GET", `/api/lab-orders/${labRefE}/results?phone=771234567`);
+  assert.equal(r.status, 200); assert.equal(r.json.results.length, 1);
+  const dlE = await fetch(BASE + `/api/lab-results/${resultIdE}?phone=771234567`);
+  assert.equal(dlE.status, 200); assert.match(dlE.headers.get("content-type") || "", /pdf/); await dlE.arrayBuffer();
+  const dlBadE = await fetch(BASE + `/api/lab-results/${resultIdE}?phone=770000999`);
+  assert.equal(dlBadE.status, 403);
+  step("lab result uploaded, owner downloads, stranger blocked (403)");
+
+  await login("771234567");
+  r = await call("POST", `/api/labs/${labE.id}/reviews`, { patientName: "مريض اختبار", phone: "771234567", rating: 5, comment: "تقرير سريع وواضح", orderRef: labRefE });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  r = await call("POST", `/api/labs/${labE.id}/reviews`, { patientName: "مريض اختبار", phone: "771234567", rating: 4, orderRef: labRefE });
+  assert.equal(r.status, 409, "duplicate lab review must be blocked");
+  r = await call("GET", `/api/labs/${labE.id}`);
+  assert.equal(r.json.lab.rating, 5); assert.ok(r.json.lab.reviews_count >= 1);
+  step("verified lab review OK + aggregate rating updated");
+
+  // Pharmacy inventory: create -> searchable -> stock 0 hides -> restock -> delete
+  await login(pharmE.phone);
+  r = await call("POST", "/api/pharmacy/medicines", { name: "دواء المرحلة E", genericName: "مادة فعالة E", strength: "10mg", form: "أقراص", price: 1234, stock: 9 });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const medE = r.json.medicine.id;
+  cookie = "";
+  r = await call("GET", "/api/medicines?q=" + encodeURIComponent("المرحلة E"));
+  assert.ok(r.json.medicines.some((m) => m.id === medE && m.pharmacyName === pharmE.name), "new medicine must be searchable");
+  await login(pharmE.phone);
+  r = await call("PATCH", `/api/pharmacy/medicines/${medE}`, { stock: 0 });
+  assert.equal(r.status, 200);
+  cookie = "";
+  r = await call("GET", "/api/medicines?q=" + encodeURIComponent("المرحلة E"));
+  assert.equal(r.json.count, 0, "out-of-stock medicine must leave public search");
+  await login(pharmE.phone);
+  r = await call("PATCH", `/api/pharmacy/medicines/${medE}`, { stock: 5 });
+  assert.equal(r.status, 200);
+  step("pharmacy inventory CRUD affects public availability search");
+
+  // Pharmacy delivered order -> verified review
+  cookie = "";
+  r = await call("POST", "/api/pharmacy-orders", { pharmacyId: pharmE.id, patientName: "مريض اختبار", phone: "771234567", meds: "دواء المرحلة E — علبة", method: "pickup" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const pharmRefE = r.json.order.ref;
+  await login(pharmE.phone);
+  r = await call("PATCH", `/api/pharmacy-orders/${pharmRefE}/status`, { status: "confirmed", quotePrice: 1234 }); assert.equal(r.status, 200);
+  r = await call("PATCH", `/api/pharmacy-orders/${pharmRefE}/status`, { status: "preparing" }); assert.equal(r.status, 200);
+  r = await call("PATCH", `/api/pharmacy-orders/${pharmRefE}/status`, { status: "delivered" }); assert.equal(r.status, 200);
+  await login("771234567");
+  r = await call("POST", `/api/pharmacies/${pharmE.id}/reviews`, { patientName: "مريض اختبار", phone: "771234567", rating: 5, comment: "تسليم سريع", orderRef: pharmRefE });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  r = await call("GET", `/api/pharmacies/${pharmE.id}`);
+  assert.equal(r.json.pharmacy.rating, 5);
+  step("verified pharmacy review after delivery OK");
+
+  // Finance: JSON totals with commission math + CSV export + bad rate rejected
+  await login(adminPhone);
+  r = await call("GET", "/api/admin/finance?rate=0.1");
+  assert.equal(r.status, 200, JSON.stringify(r.json).slice(0, 200));
+  const labRowE = r.json.rows.find((x) => x.type === "lab" && x.id === labE.id);
+  assert.ok(labRowE && labRowE.gross === 6000 && labRowE.commission === 600 && labRowE.net === 5400, "commission math broken: " + JSON.stringify(labRowE));
+  assert.ok(r.json.totals.gross >= 6000 && r.json.totals.commission + r.json.totals.net === r.json.totals.gross);
+  const csvRes = await fetch(BASE + "/api/admin/finance?format=csv&rate=0.1", { headers: { Cookie: cookie } });
+  assert.equal(csvRes.status, 200); assert.match(csvRes.headers.get("content-type") || "", /csv/);
+  const csvText = await csvRes.text();
+  assert.ok(csvText.includes("commission_yer") && csvText.includes(labE.name));
+  r = await call("GET", "/api/admin/finance?rate=2");
+  assert.equal(r.status, 400, "commission rate > 0.5 must be rejected");
+  step("finance report JSON + CSV export OK, commission math verified (10% of 6000 = 600)");
+}
+
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

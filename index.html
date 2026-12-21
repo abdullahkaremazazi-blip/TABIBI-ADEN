@@ -240,6 +240,11 @@
       <label class="chk"><input type="checkbox" id="pharmDeliveryChk"> 🛵 توصيل منزلي</label>
       <label class="chk"><input type="checkbox" id="pharm24Chk"> 🌙 مفتوح 24 ساعة</label>
     </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+      <input id="medQ" type="search" placeholder="💊 هل الدواء متوفر؟ ابحث باسم الدواء أو المادة الفعالة… (مثال: بنادول، باراسيتامول)" style="flex:2;min-width:220px;border:1.5px solid var(--line);border-radius:12px;padding:11px" onkeydown="if(event.key==='Enter'){event.preventDefault();searchMedicinesUI();}">
+      <button type="button" class="btn" onclick="searchMedicinesUI()">بحث في المخزون 🔍</button>
+    </div>
+    <div id="medResults"></div>
     <div class="grid" id="pharmGrid"><div class="meta" style="padding:20px"><span class="spin"></span> جارٍ تحميل الصيدليات…</div></div>
   </section>
 
@@ -301,6 +306,7 @@ async function api(path, opts = {}) {
 }
 const post = (path, body) => api(path, {method:"POST", body: JSON.stringify(body)});
 const patch = (path, body) => api(path, {method:"PATCH", body: JSON.stringify(body)});
+const del = (path) => api(path, {method:"DELETE"});
 
 let toastTimer;
 function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.add("show"); clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove("show"),3400); }
@@ -901,6 +907,7 @@ window.openDashboard = async () => {
       <div class="acts">
         ${o.status==="pending"?`<button type="button" class="btn btn-sm" onclick="dashLabStatus('${esc(o.ref)}','confirmed')">تأكيد</button>`:""}
         ${o.status==="confirmed"?`<button type="button" class="btn btn-sm" onclick="dashLabStatus('${esc(o.ref)}','completed')">إتمام السحب/التحليل</button>`:""}
+        ${o.status==="completed"?`<button type="button" class="btn btn-sm" onclick="openLabResultUpload('${esc(o.ref)}')">📄 رفع نتيجة التقرير</button>`:""}
         ${(o.status==="pending"||o.status==="confirmed")?`<button type="button" class="btn btn-sm btn-danger" onclick="dashLabStatus('${esc(o.ref)}','cancelled')">إلغاء</button>`:""}
       </div></div>`).join("");
       openModal(`<h2>🧪 لوحة المختبر</h2><div class="sub">${esc(lab.name)} — أكّد طلبات التحاليل ليصل المريض إشعار، وأتممها عند اكتمال السحب/التحليل.</div>
@@ -916,7 +923,8 @@ window.openDashboard = async () => {
         <button type="button" class="btn btn-sm btn-sec" onclick="addTestRow()">+ إضافة فحص</button></div>
       </div><button class="btn btn-sm" type="submit" style="margin-top:12px">حفظ البيانات</button></form>`, true);
     } else if (me.role==="pharmacy") {
-      const [ordersRes, pharmRes] = await Promise.all([api("/api/pharmacy/orders"), api("/api/pharmacies/" + me.pharmacyId)]);
+      const [ordersRes, pharmRes, medsRes] = await Promise.all([api("/api/pharmacy/orders"), api("/api/pharmacies/" + me.pharmacyId), api("/api/pharmacies/" + me.pharmacyId + "/medicines?all=1").catch(()=>({medicines:[]} ))]);
+      const medsRows = (medsRes.medicines||[]).map(medRow).join("");
       const pharm = pharmRes.pharmacy;
       const rows = ordersRes.orders.map(o=>`<div class="appt"><div class="row"><b>${esc(o.ref)}</b> <span>${esc(o.patient_name)} (${esc(o.phone)})</span> <span class="status ${o.status==="delivered"?"st-confirmed":o.status==="cancelled"?"st-cancelled":"st-pending"}">${PHARM_STATUS_AR[o.status]||esc(o.status)}</span></div>
       <div class="meta">${o.delivery_method==="delivery"?`🛵 توصيل: ${esc(o.address||"")}`:"🏪 استلام من الفرع"} • الإجمالي: ${o.quote_price!=null?fmt(o.quote_price):"لم يُسعَّر بعد"}<br>${esc(o.meds||"")}${o.notes?`<br>«${esc(o.notes)}»`:""}</div>
@@ -929,6 +937,9 @@ window.openDashboard = async () => {
       </div></div>`).join("");
       openModal(`<h2>💊 لوحة الصيدلية</h2><div class="sub">${esc(pharm.name)} — راجع الطلبات، أدخل السعر الإجمالي عند التأكيد، ولا تصرف دواءً موصوفاً دون وصفة سارية.</div>
       ${rows||'<p class="sub">لا طلبات دواء بعد.</p>'}
+      <h3 style="margin:20px 0 8px">💊 مخزوني وأسعاري (يظهر للمرضى المتوفر فقط)</h3>
+      <div id="medList">${medsRows||'<p class="sub">لا أدوية بالمخزون بعد — أضف أول دواء.</p>'}</div>
+      <button type="button" class="btn btn-sm btn-sec" onclick="addMedRow()">+ إضافة دواء</button>
       <h3 style="margin:20px 0 8px">⚙️ بيانات صيدليتي</h3>
       <form onsubmit="savePharmProfile(event)"><div class="form2">
         <div><label class="f">جوال الصيدلية</label><input name="phone" inputmode="tel" value="${esc(pharm.phone||"")}"></div>
@@ -1011,6 +1022,17 @@ window.openDashboard = async () => {
         ${pharmAll.map(ph=>`<div class="appt"><div class="row"><b>💊 ${esc(ph.name)}</b><span>${esc(ph.area)}</span><span class="meta">${esc(ph.phone||"بدون جوال")}</span></div><div class="acts"><button type="button" class="btn btn-sm btn-danger" onclick="togglePharmActive(${ph.id},false)">إيقاف الظهور</button></div></div>`).join("")}
         ${labOrdersAll.length?`<h3 style="margin:20px 0 8px">🧪 أحدث طلبات التحاليل</h3>`+labOrdersAll.slice(0,15).map(o=>`<div class="appt"><div class="row"><b>${esc(o.ref)}</b><span>${esc(o.labName||"")}</span><span class="meta">${esc(o.patient_name)} • ${esc(o.date)} ${esc(o.slot)}</span><span class="status st-pending">${LAB_STATUS_AR[o.status]||esc(o.status)}</span></div></div>`).join(""):""}
         ${pharmOrdersAll.length?`<h3 style="margin:20px 0 8px">💊 أحدث طلبات الأدوية</h3>`+pharmOrdersAll.slice(0,15).map(o=>`<div class="appt"><div class="row"><b>${esc(o.ref)}</b><span>${esc(o.pharmacyName||"")}</span><span class="meta">${esc(o.patient_name)}</span><span class="status st-pending">${PHARM_STATUS_AR[o.status]||esc(o.status)}</span></div></div>`).join(""):""}
+        <h3 style="margin:20px 0 8px">🧾 التقارير المالية والعمولات</h3>
+        <div class="sub">الإجمالي المحصّل فعلياً: حجوزات مدفوعة + تحاليل مكتملة + طلبات مُسلَّمة. العمولة الافتراضية 5% ما لم تُضبط COMMISSION_RATE في الخادم.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+          <input type="date" id="finFrom" style="flex:1;min-width:140px;border:1.5px solid var(--line);border-radius:12px;padding:10px" aria-label="من تاريخ">
+          <input type="date" id="finTo" style="flex:1;min-width:140px;border:1.5px solid var(--line);border-radius:12px;padding:10px" aria-label="إلى تاريخ">
+          <input type="number" id="finRate" step="0.01" min="0" max="0.5" value="0.05" style="width:130px;border:1.5px solid var(--line);border-radius:12px;padding:10px" aria-label="نسبة العمولة">
+          <button type="button" class="btn btn-sm" onclick="loadFinance()">عرض التقرير</button>
+          <a class="btn btn-sm btn-sec" id="finCsvLink" href="/api/admin/finance?format=csv">⬇️ تنزيل CSV</a>
+        </div>
+        <div class="err" id="finErr"></div>
+        <div id="finOut"><p class="sub">اختر النطاق ثم «عرض التقرير» — اترك التاريخين فارغين لكل الفترة.</p></div>
         <h3 style="margin:20px 0 8px">🔔 سجل الإشعارات (الأحدث)</h3>
         <div id="notifList"><p class="sub">جارٍ التحميل…</p></div>
         <h3 style="margin:20px 0 8px">أحدث الحجوزات</h3>
@@ -1071,7 +1093,7 @@ function labCard(l){
   return `<article class="card">
     <div class="card-top"><div class="avatar" style="background:#eef4ff;color:#2557a7">🧪</div>
     <div><h3>${esc(l.name)}</h3><div class="meta">📍 ${esc(l.area)} • ${esc(l.hours||"")}</div></div></div>
-    <div class="tags">${l.homeCollection?'<span class="tag">🏠 سحب منزلي</span>':""}<span class="tag">${(l.tests||[]).length} فحوصات متاحة</span></div>
+    <div class="tags">${l.homeCollection?'<span class="tag">🏠 سحب منزلي</span>':""}<span class="tag">${(l.tests||[]).length} فحوصات متاحة</span>${l.reviews_count?`<span class="tag amber">★ ${l.rating} (${l.reviews_count} تقييم)</span>`:""}</div>
     <div class="meta">${esc(l.address||l.area)}</div>
     <div class="card-foot"><span class="fee">تبدأ من ${fmt(min)} <small>/ فحص</small></span>
     ${l.phone?`<a class="icon-btn" href="tel:+967${esc(l.phone)}" aria-label="اتصال">📞</a><a class="icon-btn wa" href="${waLink(l.whatsapp||l.phone, "مرحباً، أستفسر عن تحاليل لدى " + l.name)}" target="_blank" rel="noopener" aria-label="واتساب">💬</a>`:""}
@@ -1092,7 +1114,7 @@ function pharmCard(ph){
   return `<article class="card">
     <div class="card-top"><div class="avatar" style="background:#fdf1e7;color:#9a5b13">💊</div>
     <div><h3>${esc(ph.name)}</h3><div class="meta">📍 ${esc(ph.area)} • ${esc(ph.hours||"")}</div></div></div>
-    <div class="tags">${ph.is24h?'<span class="tag amber">🌙 مفتوح 24 ساعة</span>':""}${ph.delivery?`<span class="tag">🛵 توصيل منزلي ${ph.deliveryFee?fmt(ph.deliveryFee):""}</span>`:'<span class="tag">استلام من الفرع</span>'}</div>
+    <div class="tags">${ph.is24h?'<span class="tag amber">🌙 مفتوح 24 ساعة</span>':""}${ph.reviews_count?`<span class="tag amber">★ ${ph.rating} (${ph.reviews_count})</span>`:""}${ph.delivery?`<span class="tag">🛵 توصيل منزلي ${ph.deliveryFee?fmt(ph.deliveryFee):""}</span>`:'<span class="tag">استلام من الفرع</span>'}</div>
     <div class="meta">${esc((ph.services||[]).join(" • ")||"أدوية ومستلزمات طبية")}<br>${esc(ph.address||ph.area)}</div>
     <div class="card-foot"><span class="fee">السعر عند التأكيد</span>
     ${ph.phone?`<a class="icon-btn" href="tel:+967${esc(ph.phone)}" aria-label="اتصال">📞</a><a class="icon-btn wa" href="${waLink(ph.whatsapp||ph.phone, "مرحباً، أستفسر عن دواء لدى " + ph.name)}" target="_blank" rel="noopener" aria-label="واتساب">💬</a>`:""}
@@ -1113,11 +1135,23 @@ async function loadPharmacies(){
 window.openLab = async id => {
   openModal('<p class="sub"><span class="spin"></span> جارٍ تحميل بيانات المختبر…</p>');
   try {
-    const {lab:l} = await api("/api/labs/"+id);
+    const [{lab:l}, revRes] = await Promise.all([api("/api/labs/"+id), api("/api/labs/"+id+"/reviews").catch(()=>({reviews:[]} ))]);
     const rows=(l.tests||[]).map(x=>`<div class="rev"><b>${esc(x.name)}</b> — ${fmt(x.price)} ${x.fasting?'<span class="status st-pending">يتطلب صياماً</span>':""}</div>`).join("");
+    const revHtml = (revRes.reviews||[]).length ? revRes.reviews.map(r=>`<div class="rev"><span class="stars">${stars(r.rating)}</span> <span class="who">${esc(r.patient_name)}</span> <span class="meta">${esc((r.created_at||"").slice(0,10))}</span><div>${esc(r.comment||"")}</div></div>`).join("") : '<p class="sub">لا تقييمات بعد.</p>';
     openModal(`<h2>🧪 ${esc(l.name)}</h2><div class="sub">📍 ${esc(l.address||l.area)} • ${esc(l.hours||"")}</div>
       <div class="kv"><div><b>السحب المنزلي</b>${l.homeCollection?"متوفر — اختره عند الحجز":"غير متوفر — الحضور للمختبر"}</div><div><b>أوقات السحب</b>${esc((l.slots||[]).join("، "))}</div></div>
       <h3 style="margin:16px 0 6px">الفحوصات والأسعار</h3>${rows||'<p class="sub">لا فحوصات معلنة بعد.</p>'}
+      <h3 style="margin:18px 0 4px">⭐ تقييمات المرضى ${l.reviews_count?`(${l.rating}/5 من ${l.reviews_count})`:""}</h3>${revHtml}
+      <h3 style="margin:16px 0 4px">قيّم تجربتك</h3>
+      <div class="form2">
+        <div><label class="f">اسمك</label><input id="lrName" value="${esc(me?me.name:"")}"></div>
+        <div><label class="f">رقم الجوال</label><input id="lrPhone" inputmode="tel" value="${esc(me?me.phone:"")}" placeholder="7xxxxxxxx"></div>
+        <div><label class="f">التقييم</label><select id="lrRating"><option value="5">★★★★★ (5)</option><option value="4">★★★★ (4)</option><option value="3">★★★ (3)</option><option value="2">★★ (2)</option><option value="1">★ (1)</option></select></div>
+        <div><label class="f">رقم طلب التحاليل LAB-…</label><input id="lrRef" placeholder="LAB-12345678"></div>
+        <div class="full"><label class="f">تعليقك</label><textarea id="lrComment" rows="2"></textarea></div>
+      </div>
+      <div class="err" id="lrErr"></div>
+      <button type="button" class="btn btn-sm btn-sec" style="margin-top:10px" onclick="submitLabReview(${l.id})">نشر التقييم الموثّق</button>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
       ${l.phone?`<a class="btn btn-sm btn-sec" href="tel:+967${esc(l.phone)}">📞 اتصال بالمختبر</a>`:""}
       <button class="btn btn-sm" onclick="openLabBooking(${l.id})">احجز تحليلك الآن</button></div>`, true);
@@ -1170,21 +1204,37 @@ window.submitLabOrder = async labId => {
 window.openPharmacy = async id => {
   openModal('<p class="sub"><span class="spin"></span> جارٍ تحميل بيانات الصيدلية…</p>');
   try {
-    const {pharmacy:ph} = await api("/api/pharmacies/"+id);
+    const [{pharmacy:ph}, medsRes, revRes] = await Promise.all([api("/api/pharmacies/"+id), api("/api/pharmacies/"+id+"/medicines").catch(()=>({medicines:[]} )), api("/api/pharmacies/"+id+"/reviews").catch(()=>({reviews:[]} ))]);
+    const medsHtml = (medsRes.medicines||[]).length ? medsRes.medicines.map(m=>`<div class="rev"><b>${esc(m.name)}</b> <span class="meta">${esc(m.generic_name||"")} ${esc(m.strength||"")} ${esc(m.form||"")}</span> — ${fmt(m.price)} <span class="status st-confirmed">متوفر ✓</span> ${m.requiresPrescription?'<span class="status st-pending">بوصفة</span>':""} ${(m.alternatives||[]).length?`<div class="meta">بدائل بنفس المادة: ${m.alternatives.map(a=>esc(a.name)+" ("+fmt(a.price)+")").join("، ")}</div>`:""} <button type="button" class="btn btn-sm btn-sec" style="margin-top:4px" onclick="openPharmacyOrder(${ph.id}, '${esc(m.name).replace(/'/g,"")} ${esc(m.strength||"")}')">اطلب هذا الدواء</button></div>`).join("") : '<p class="sub">لا أدوية متوفرة معلنة بالمخزون حالياً — اسأل الصيدلية مباشرة أو ابحث بعموم المدينة من الأعلى.</p>';
+    const prevHtml = (revRes.reviews||[]).length ? revRes.reviews.map(r=>`<div class="rev"><span class="stars">${stars(r.rating)}</span> <span class="who">${esc(r.patient_name)}</span> <span class="meta">${esc((r.created_at||"").slice(0,10))}</span><div>${esc(r.comment||"")}</div></div>`).join("") : '<p class="sub">لا تقييمات بعد.</p>';
     openModal(`<h2>💊 ${esc(ph.name)}</h2><div class="sub">📍 ${esc(ph.address||ph.area)} • ${esc(ph.hours||"")}</div>
       <div class="kv"><div><b>التوصيل المنزلي</b>${ph.delivery?`متوفر — الرسوم ${fmt(ph.deliveryFee)}`:"غير متوفر — استلام من الفرع"}</div>
       <div><b>خدمات إضافية</b>${esc((ph.services||[]).join("، ")||"—")}</div>
       <div><b>طريقة الطلب</b>أسماء الأدوية + صورة الوصفة (إن وُجدت) — يؤكد الصيدلي السعر والتوفر قبل التجهيز</div></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">${ph.phone?`<a class="btn btn-sm btn-sec" href="tel:+967${esc(ph.phone)}">📞 اتصال بالصيدلية</a>`:""}
       <button class="btn btn-sm" onclick="openPharmacyOrder(${ph.id})">اطلب دواءك الآن</button></div>
-      <p class="sub" style="margin-top:10px">⚠️ الأدوية الموصوفة تُصرف بوصفة سارية فقط، ولا تُصرف أدوية خاضعة للرقابة دون وصفة — يتحقق الصيدلي قبل التسليم.</p>`, true);
+      <p class="sub" style="margin-top:10px">⚠️ الأدوية الموصوفة تُصرف بوصفة سارية فقط، ولا تُصرف أدوية خاضعة للرقابة دون وصفة — يتحقق الصيدلي قبل التسليم.</p>
+      <h3 style="margin:18px 0 6px">💊 مخزون متوفر الآن</h3>${medsHtml}
+      <h3 style="margin:18px 0 4px">⭐ تقييمات المرضى ${ph.reviews_count?`(${ph.rating}/5 من ${ph.reviews_count})`:""}</h3>${prevHtml}
+      <h3 style="margin:16px 0 4px">قيّم تجربتك</h3>
+      <div class="form2">
+        <div><label class="f">اسمك</label><input id="prName" value="${esc(me?me.name:"")}"></div>
+        <div><label class="f">رقم الجوال</label><input id="prPhone" inputmode="tel" value="${esc(me?me.phone:"")}" placeholder="7xxxxxxxx"></div>
+        <div><label class="f">التقييم</label><select id="prRating"><option value="5">★★★★★ (5)</option><option value="4">★★★★ (4)</option><option value="3">★★★ (3)</option><option value="2">★★ (2)</option><option value="1">★ (1)</option></select></div>
+        <div><label class="f">رقم طلب الدواء PHR-…</label><input id="prRef" placeholder="PHR-12345678"></div>
+        <div class="full"><label class="f">تعليقك</label><textarea id="prComment" rows="2"></textarea></div>
+      </div>
+      <div class="err" id="prErr"></div>
+      <button type="button" class="btn btn-sm btn-sec" style="margin-top:10px" onclick="submitPharmReview(${ph.id})">نشر التقييم الموثّق</button>`, true);
   } catch(e){ openModal(`<h2>تعذر التحميل</h2><p class="sub">${esc(e.message)}</p>`); }
 };
-window.openPharmacyOrder = async id => {
+window.openPharmacyOrder = async (id, prefillMed) => {
   openModal('<p class="sub"><span class="spin"></span> جارٍ تجهيز نموذج الطلب…</p>');
   try {
-    const {pharmacy:ph} = await api("/api/pharmacies/"+id);
+    const [{pharmacy:ph}, medsRes] = await Promise.all([api("/api/pharmacies/"+id), api("/api/pharmacies/"+id+"/medicines").catch(()=>({medicines:[]} ))]);
+    const chips = (medsRes.medicines||[]).slice(0,18).map(m=>`<button type="button" class="chip" onclick="addMedToOrder('${esc(m.name).replace(/'/g,"")} ${esc(m.strength||"")}')">${esc(m.name)} ${esc(m.strength||"")} ✓ ${fmt(m.price)}</button>`).join(" ");
     openModal(`<h2>💊 طلب دواء</h2><div class="sub">${esc(ph.name)} — ${esc(ph.area)} • السعر النهائي يؤكده الصيدلي في تأكيد الطلب</div>
+      ${chips?`<div style="margin-bottom:8px"><div class="meta" style="margin-bottom:4px">متوفر بالمخزون — انقر للإضافة:</div>${chips}</div>`:""}
       <label class="f" for="phMeds">الأدوية المطلوبة (الاسم + الجرعة + الكمية)</label>
       <textarea id="phMeds" rows="3" placeholder="مثال: بنادول إكسترا 500mg — علبة واحدة&#10;أوميبرازول 20mg — شريط"></textarea>
       <label class="f" for="phRx">صورة/ملف الوصفة (اختياري — PDF أو صورة)</label>
@@ -1200,6 +1250,7 @@ window.openPharmacyOrder = async id => {
       <label class="f" for="phNotes">ملاحظات للصيدلي (اختياري)</label><textarea id="phNotes" rows="2"></textarea>
       <div class="err" id="phErr"></div>
       <button class="btn" style="margin-top:14px" onclick="submitPharmacyOrder(${ph.id})">إرسال الطلب للصيدلية ✓</button>`);
+    if (prefillMed) { const ta=$("#phMeds"); if(ta) ta.value = prefillMed + " — "; }
   } catch(e){ openModal(`<h2>تعذر التحميل</h2><p class="sub">${esc(e.message)}</p>`); }
 };
 window.phMethodChanged = hasDelivery => { const w=$("#phAddrWrap"); if(w) w.hidden = $("#phMethod").value!=="delivery"; };
@@ -1232,14 +1283,16 @@ function labOrderCard(o){
   const canC = o.status==="pending"||o.status==="confirmed";
   return `<div class="appt"><div class="row"><b>🧪 ${esc(o.labName||"مختبر")}</b> <span class="meta">${esc(o.ref)}</span> <span class="status st-${o.status==="cancelled"?"cancelled":o.status==="completed"?"confirmed":"pending"}">${LAB_STATUS_AR[o.status]||esc(o.status)}</span></div>
   <div class="meta">📅 ${esc(o.date)} ${esc(o.slot)} • ${o.homeCollection?"🏠 سحب منزلي":"حضور للمختبر"}<br>الفحوصات: ${esc((o.tests||[]).map(x=>x.name).join("، "))}<br>المجموع: ${fmt(o.total)} (يُدفع عند السحب)</div>
-  ${canC?`<div class="acts"><button type="button" class="btn btn-sm btn-danger" onclick="cancelLabOrder('${esc(o.ref)}')">إلغاء الطلب</button></div>`:""}</div>`;
+  <div class="acts">${o.status==="completed"?`<button type="button" class="btn btn-sm" onclick="openLabResults('${esc(o.ref)}',${o.lab_id})">📄 نتائجي والتقييم</button>`:""}${canC?`<button type="button" class="btn btn-sm btn-danger" onclick="cancelLabOrder('${esc(o.ref)}')">إلغاء الطلب</button>`:""}</div>
+  </div>`;
 }
 function pharmOrderCard(o){
   const canC = o.status==="pending";
   const total = o.quote_price!=null ? fmt(o.quote_price) : "بانتظار سعر الصيدلية";
   return `<div class="appt"><div class="row"><b>💊 ${esc(o.pharmacyName||"صيدلية")}</b> <span class="meta">${esc(o.ref)}</span> <span class="status st-${o.status==="delivered"?"confirmed":o.status==="cancelled"?"cancelled":"pending"}">${PHARM_STATUS_AR[o.status]||esc(o.status)}</span></div>
   <div class="meta">${o.delivery_method==="delivery"?"🛵 توصيل منزلي":"🏪 استلام من الفرع"} • الإجمالي: ${total}${o.hasPrescription?" • 📎 وصفة مرفقة":""}<br>${esc(o.meds||"")}</div>
-  ${canC?`<div class="acts"><button type="button" class="btn btn-sm btn-danger" onclick="cancelPharmacyOrder('${esc(o.ref)}')">إلغاء الطلب</button></div>`:""}</div>`;
+  <div class="acts">${o.status==="delivered"?`<button type="button" class="btn btn-sm" onclick="openPharmReview('${esc(o.ref)}',${o.pharmacy_id})">⭐ قيّم الصيدلية</button>`:""}${canC?`<button type="button" class="btn btn-sm btn-danger" onclick="cancelPharmacyOrder('${esc(o.ref)}')">إلغاء الطلب</button>`:""}</div>
+  </div>`;
 }
 window.cancelLabOrder = async ref => {
   if(!confirm("إلغاء طلب التحاليل هذا؟")) return;
@@ -1259,6 +1312,140 @@ function testRow(x){
   </div>`;
 }
 window.addTestRow = () => { const el=$("#testList"); if(el) el.insertAdjacentHTML("beforeend", testRow({})); };
+
+// -------------------------------------------------- Phase E: results, inventory, ratings, finance
+window.searchMedicinesUI = async () => {
+  const out=$("#medResults"); const term=($("#medQ")||{}).value||"";
+  if(term.trim().length<1){ out.innerHTML='<p class="sub">اكتب اسم الدواء أو المادة الفعالة أولاً.</p>'; return; }
+  out.innerHTML='<div class="meta"><span class="spin"></span> جارٍ البحث بالمخزون…</div>';
+  try {
+    const d=await api("/api/medicines?q="+encodeURIComponent(term.trim()));
+    if(!d.medicines.length){ out.innerHTML='<div class="appt"><b>غير متوفر حالياً</b><div class="meta">لا توجد صيدلية بالمدينة أعلنت توفر «'+esc(term.trim())+'» بالمخزون الآن — جرّب اسم المادة الفعالة أو اسأل أي صيدلية من بطاقتها أعلاه.</div></div>'; return; }
+    out.innerHTML='<h3 style="margin:6px 0 8px">✅ متوفر في '+d.count+' صيدلية</h3>'+d.medicines.map(m=>`<div class="appt"><div class="row"><b>${esc(m.name)}</b> <span class="meta">${esc(m.generic_name||"")} ${esc(m.strength||"")} ${esc(m.form||"")}</span> ${m.requiresPrescription?'<span class="status st-pending">بوصفة طبية</span>':""}</div>
+    <div class="meta">💊 ${esc(m.pharmacyName)} — ${esc(m.pharmacyArea)} • السعر ${fmt(m.price)}${(m.alternatives||[]).length?`<br>بدائل متوفرة بنفس المادة: ${m.alternatives.filter(a=>a.available).map(a=>esc(a.name)+" ("+fmt(a.price)+")").join("، ")||"—"}`:""}</div>
+    <div class="acts"><button type="button" class="btn btn-sm" onclick="openPharmacyOrder(${m.pharmacy_id},'${esc(m.name).replace(/'/g,"")} ${esc(m.strength||"")}')">اطلب من هذه الصيدلية</button></div></div>`).join("");
+  } catch(e){ out.innerHTML='<p class="sub">'+esc(e.message)+'</p>'; }
+};
+window.addMedToOrder = txt => { const ta=$("#phMeds"); if(ta){ ta.value += (ta.value.trim()?"\n":"") + txt + " — "; ta.focus(); } };
+window.submitLabReview = async labId => {
+  const err=$("#lrErr"); const show=m=>{err.textContent=m;err.style.display="block";};
+  try { await post("/api/labs/"+labId+"/reviews",{patientName:$("#lrName").value.trim(),phone:$("#lrPhone").value.trim(),rating:$("#lrRating").value,comment:$("#lrComment").value,orderRef:$("#lrRef").value.trim()}); toast("شكراً! تم نشر تقييمك الموثّق ★"); openLab(labId); }
+  catch(e){ show(e.message); }
+};
+window.submitPharmReview = async pharmacyId => {
+  const err=$("#prErr"); const show=m=>{err.textContent=m;err.style.display="block";};
+  try { await post("/api/pharmacies/"+pharmacyId+"/reviews",{patientName:$("#prName").value.trim(),phone:$("#prPhone").value.trim(),rating:$("#prRating").value,comment:$("#prComment").value,orderRef:$("#prRef").value.trim()}); toast("شكراً! تم نشر تقييمك الموثّق ★"); openPharmacy(pharmacyId); }
+  catch(e){ show(e.message); }
+};
+window.openPharmReview = (ref, pharmacyId) => {
+  openModal(`<h2>⭐ قيّم الصيدلية</h2><div class="sub">طلبك ${esc(ref)} — تقييمك موثّق برقم الطلب ولا يُنشر إلا بعد التسليم.</div>
+  <div class="form2">
+    <div><label class="f">التقييم</label><select id="mprRating"><option value="5">★★★★★ (5)</option><option value="4">★★★★ (4)</option><option value="3">★★★ (3)</option><option value="2">★★ (2)</option><option value="1">★ (1)</option></select></div>
+    <div><label class="f">تعليقك (اختياري)</label><input id="mprComment"></div>
+  </div>
+  <div class="err" id="mprErr"></div>
+  <button type="button" class="btn" style="margin-top:12px" onclick="submitMinePharmReview('${esc(ref)}',${pharmacyId})">نشر التقييم</button>`);
+};
+window.submitMinePharmReview = async (ref, pharmacyId) => {
+  const err=$("#mprErr");
+  try { await post("/api/pharmacies/"+pharmacyId+"/reviews",{patientName:me?me.name:"",phone:me?me.phone:"",rating:$("#mprRating").value,comment:$("#mprComment").value,orderRef:ref}); toast("شكراً! نُشر تقييمك ★"); closeModal(); openMine(); }
+  catch(e){ err.textContent=e.message; err.style.display="block"; }
+};
+window.openLabResults = async (ref, labId) => {
+  const ph = me ? me.phone : (localStorage.getItem("tabibi-phone")||"");
+  openModal('<p class="sub"><span class="spin"></span> جارٍ تحميل نتائجك…</p>', true);
+  try {
+    const d=await api("/api/lab-orders/"+encodeURIComponent(ref)+"/results?phone="+encodeURIComponent(ph));
+    const list=(d.results||[]).map(r=>`<div class="appt"><div class="row"><b>📄 ${esc(r.file_name)}</b><span class="meta">${esc(r.mime)} • ${Math.max(1,Math.round((r.size||0)/1024))}KB • ${esc((r.created_at||"").replace("T"," ").slice(0,16))}</span></div>${r.note?`<div class="meta">ملاحظة المختبر: ${esc(r.note)}</div>`:""}<div class="acts"><a class="btn btn-sm" href="/api/lab-results/${r.id}?phone=${encodeURIComponent(ph)}">⬇️ تنزيل التقرير</a></div></div>`).join("") || '<p class="sub">لم يرفع المختبر تقريراً بعد — يصلك إشعار فور جاهزيته هنا.</p>';
+    openModal(`<h2>📄 نتائج التحاليل — ${esc(ref)}</h2>
+      <div class="sub">تقارير مختبرك الرسمية للطلب. احتفظ بنسخة قبل مشاركتها مع طبيبك.</div>
+      <div style="margin-top:12px">${list}</div>
+      <h3 style="margin:18px 0 4px">⭐ قيّم تجربة المختبر</h3>
+      <div class="form2">
+        <div><label class="f">التقييم</label><select id="mlrRating"><option value="5">★★★★★ (5)</option><option value="4">★★★★ (4)</option><option value="3">★★★ (3)</option><option value="2">★★ (2)</option><option value="1">★ (1)</option></select></div>
+        <div><label class="f">تعليقك (اختياري)</label><input id="mlrComment"></div>
+      </div>
+      <div class="err" id="mlrErr"></div>
+      <button type="button" class="btn btn-sm btn-sec" style="margin-top:10px" onclick="submitMineLabReview('${esc(ref)}',${labId||0})">نشر التقييم الموثّق</button>`, true);
+  } catch(e){ openModal(`<h2>📄 النتائج</h2><p class="sub">${esc(e.message)}</p>`); }
+};
+window.submitMineLabReview = async (ref, labId) => {
+  const err=$("#mlrErr");
+  try { await post("/api/labs/"+labId+"/reviews",{patientName:me?me.name:"",phone:me?me.phone:"",rating:$("#mlrRating").value,comment:$("#mlrComment").value,orderRef:ref}); toast("شكراً! نُشر تقييمك ★"); closeModal(); openMine(); }
+  catch(e){ err.textContent=e.message; err.style.display="block"; }
+};
+window.openLabResultUpload = ref => {
+  window._resultRef = ref;
+  openModal(`<h2>📄 رفع تقرير نتيجة</h2><div class="sub">طلب ${esc(ref)} — سيصل التقرير للمريض مع إشعار SMS فور الرفع.</div>
+  <label class="f" for="resFile">ملف التقرير (PDF أو صورة حتى 2MB)</label>
+  <input type="file" id="resFile" accept=".pdf,image/png,image/jpeg" style="border:1.5px solid var(--line);border-radius:12px;padding:10px;width:100%">
+  <label class="f" for="resNote">ملاحظة للمريض (توجهات الصيام/المتابعة — اختياري)</label>
+  <textarea id="resNote" rows="2"></textarea>
+  <div class="err" id="resErr"></div>
+  <button type="button" class="btn" style="margin-top:12px" onclick="submitLabResult()">رفع وإرسال للمريض ✓</button>`);
+};
+window.submitLabResult = async () => {
+  const err=$("#resErr"); const show=m=>{err.textContent=m;err.style.display="block";};
+  const f=($("#resFile")||{}).files?.[0];
+  if(!f) return show("اختر ملف التقرير أولاً");
+  if(f.size>2*1024*1024) return show("الملف أكبر من 2 ميجابايت");
+  try {
+    const buf=new Uint8Array(await f.arrayBuffer()); let bin="";
+    for(let i=0;i<buf.length;i+=8192) bin+=String.fromCharCode(...buf.subarray(i,i+8192));
+    await post("/api/lab-orders/"+encodeURIComponent(window._resultRef)+"/results",{fileName:f.name,mime:f.type,note:$("#resNote").value,dataBase64:btoa(bin)});
+    toast("تم رفع النتيجة وإشعار المريض ✓"); closeModal(); openDashboard();
+  } catch(e){ show(e.message); }
+};
+function medRow(m){
+  return `<div class="med-row" data-id="${m.id||""}" style="border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:8px">
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <input class="med-name" style="flex:2;min-width:130px" placeholder="اسم الدواء" value="${esc(m.name||"")}">
+      <input class="med-generic" style="flex:1;min-width:110px" placeholder="المادة الفعالة" value="${esc(m.generic_name||"")}">
+      <input class="med-strength" style="width:100px" placeholder="التركيز" value="${esc(m.strength||"")}">
+      <input class="med-form" style="width:100px" placeholder="الشكل" value="${esc(m.form||"")}">
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">
+      <input class="med-price" style="width:120px" type="number" min="0" placeholder="السعر ر.ي" value="${m.price||0}">
+      <input class="med-stock" style="width:110px" type="number" min="0" placeholder="الكمية" value="${m.stock||0}">
+      <label class="chk" style="display:flex;gap:5px;align-items:center"><input type="checkbox" class="med-rx" ${m.requiresPrescription?"checked":""}> بوصفة</label>
+      <input class="med-alts" style="flex:1;min-width:150px" placeholder="بدائل بأسمائها (افصل بفاصلة)" value="${esc(((m.alternatives||[]).map(a=>a.name).join("، ")))}">
+      <button type="button" class="btn btn-sm" onclick="saveMedRow(this)">${m.id?"حفظ":"إضافة"}</button>
+      ${m.id?`<button type="button" class="btn btn-sm btn-danger" onclick="deleteMedRow(${m.id})">حذف</button>`:""}
+    </div></div>`;
+}
+window.addMedRow = () => { const el=$("#medList"); if(el){ el.insertAdjacentHTML("beforeend", medRow({})); } };
+async function medRowPayload(row){
+  return { name:row.querySelector(".med-name").value.trim(), genericName:row.querySelector(".med-generic").value.trim(), strength:row.querySelector(".med-strength").value.trim(), form:row.querySelector(".med-form").value.trim(), price:row.querySelector(".med-price").value, stock:row.querySelector(".med-stock").value, requiresPrescription:row.querySelector(".med-rx").checked, alternativeNames:row.querySelector(".med-alts").value.split(/[,،]/).map(x=>x.trim()).filter(Boolean) };
+}
+window.saveMedRow = async btn => {
+  const row=btn.closest(".med-row"); const id=row.dataset.id;
+  try {
+    const payload=await medRowPayload(row);
+    if(id) await patch("/api/pharmacy/medicines/"+id, payload); else await post("/api/pharmacy/medicines", payload);
+    toast("تم حفظ الدواء بالمخزون ✓"); openDashboard();
+  } catch(e){ toast(e.message); }
+};
+window.deleteMedRow = async id => {
+  if(!confirm("حذف هذا الدواء من المخزون؟")) return;
+  try { await del("/api/pharmacy/medicines/"+id); toast("تم الحذف"); openDashboard(); } catch(e){ toast(e.message); }
+};
+window.loadFinance = async () => {
+  const out=$("#finOut"), err=$("#finErr"); err.style.display="none";
+  const from=($("#finFrom")||{}).value||"", to=($("#finTo")||{}).value||"", rate=($("#finRate")||{}).value||"0.05";
+  const qs=new URLSearchParams({rate:String(rate)}); if(from)qs.set("from",from); if(to)qs.set("to",to);
+  const link=$("#finCsvLink"); if(link) link.href="/api/admin/finance?format=csv&"+qs.toString();
+  try {
+    const d=await api("/api/admin/finance?"+qs.toString());
+    const t=d.totals;
+    const rows=d.rows.length?d.rows.map(r=>`<div class="appt"><div class="row"><b>${esc(r.typeAr)}</b><span>${esc(r.name)}</span><span class="meta">${r.orders} عملية • المحصّل ${fmt(r.gross)} • العمولة ${fmt(r.commission)} (${Math.round((d.rate||0)*100)}%) • الصافي ${fmt(r.net)}</span></div></div>`).join(""):'<p class="sub">لا مبالغ محصلة في هذا النطاق بعد.</p>';
+    out.innerHTML=`<div class="admin-stats">
+      <div class="stat"><b>${fmt(t.gross)}</b><span>إجمالي محصّل (ر.ي)</span></div>
+      <div class="stat"><b>${fmt(t.commission)}</b><span>عمولات المنصة المستحقة</span></div>
+      <div class="stat"><b>${fmt(t.net)}</b><span>صافي مستحق للمنشآت</span></div>
+      <div class="stat"><b>${t.orders}</b><span>عملية محصلة</span></div></div>
+      <div style="margin-top:10px">${rows}</div>`;
+  } catch(e){ err.textContent=e.message; err.style.display="block"; }
+};
 
 // ------------------------------------------------------------------- events
 $("#authBtn").onclick = () => openAuth();
