@@ -34,9 +34,15 @@ const fail = (req, res, status, msg, code) => sendJson(req, res, status, { ok: f
 function readBody(req) {
   return new Promise((resolve) => {
     let data = "";
-    req.on("data", (c) => { data += c; if (data.length > 1_000_000) req.destroy(); });
+    let tooBig = false;
+    req.on("data", (c) => {
+      if (tooBig) return; // drain remaining bytes, answer 400 at end (never destroy the socket)
+      data += c;
+      if (data.length > 4_000_000) { tooBig = true; data = ""; }
+    });
     req.on("end", () => {
       req._rawBody = data;
+      if (tooBig) return resolve(null);
       if (!data) return resolve({});
       try { resolve(JSON.parse(data)); } catch { resolve(null); }
     });
@@ -599,7 +605,7 @@ async function api(req, res, seg) {
     if (!fs.existsSync(filePath)) return fail(req, res, 404, "الملف المخزن غير موجود");
     res.writeHead(200, {
       "Content-Type": docRec.mime, "Content-Length": docRec.size, "X-Content-Type-Options": "nosniff",
-      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(docRec.file_name)}`,
+      "Cache-Control": "no-store", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(docRec.file_name)}`,
     });
     return fs.createReadStream(filePath).pipe(res);
   }
@@ -633,6 +639,7 @@ async function api(req, res, seg) {
   }
   if (seg[1] === "payments" && seg[2] === "callback" && method === "POST") {
     const secret = process.env.PAYMENT_WEBHOOK_SECRET || "";
+    if (!secret && IS_PROD) return fail(req, res, 503, "ويبهوك الدفع غير مُهيأ (PAYMENT_WEBHOOK_SECRET مفقود) — رُفض لسلامة الدفع");
     if (secret) {
       const sig = String(req.headers["x-webhook-signature"] || "");
       const expected = "sha256=" + crypto.createHmac("sha256", secret).update(req._rawBody || "").digest("hex");
@@ -875,7 +882,7 @@ async function api(req, res, seg) {
     if (!order.prescription_key) return fail(req, res, 404, "لا توجد وصفة مرفقة");
     const filePath = path.join(__dirname, "data", "uploads", path.basename(order.prescription_key));
     if (!fs.existsSync(filePath)) return fail(req, res, 404, "ملف الوصفة غير موجود");
-    res.writeHead(200, { "Content-Type": order.prescription_mime || "application/octet-stream", "Content-Length": fs.statSync(filePath).size, "X-Content-Type-Options": "nosniff", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(order.prescription_name || "prescription")}` });
+    res.writeHead(200, { "Content-Type": order.prescription_mime || "application/octet-stream", "Content-Length": fs.statSync(filePath).size, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(order.prescription_name || "prescription")}` });
     return fs.createReadStream(filePath).pipe(res);
   }
   if (seg[1] === "pharmacy-orders" && seg[2] && seg[3] === "status" && method === "PATCH") {
@@ -1085,7 +1092,7 @@ const MANIFEST = {
   ],
 };
 const SW_JS = `
-const CACHE = "tabibi-v1";
+const CACHE = "tabibi-v2";
 const SHELL = ["/", "/icon.svg", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

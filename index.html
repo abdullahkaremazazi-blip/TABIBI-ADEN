@@ -1127,7 +1127,7 @@ window.openLabBooking = async id => {
   openModal('<p class="sub"><span class="spin"></span> جارٍ تجهيز نموذج الحجز…</p>');
   try {
     const {lab:l} = await api("/api/labs/"+id);
-    const today=new Date().toISOString().slice(0,10);
+    const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Aden",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
     const tests=(l.tests||[]).map((x,i)=>`<label style="display:flex;gap:8px;align-items:center;padding:7px 0;border-bottom:1px dashed var(--line)"><input type="checkbox" class="lab-test-cb" value="${i}" style="width:auto" onchange="labTotal(${l.id})"><span style="flex:1"><b>${esc(x.name)}</b> ${x.fasting?'<span class="meta">(صيام مطلوب)</span>':""}</span><span>${fmt(x.price)}</span></label>`).join("");
     openModal(`<h2>🧪 حجز تحاليل</h2><div class="sub">${esc(l.name)} — ${esc(l.area)}<br>الدفع في المختبر عند السحب ما لم يتفق على غيره.</div>
       <label class="f">اختر الفحوصات</label><div id="labTests">${tests}</div>
@@ -1186,7 +1186,7 @@ window.openPharmacyOrder = async id => {
     const {pharmacy:ph} = await api("/api/pharmacies/"+id);
     openModal(`<h2>💊 طلب دواء</h2><div class="sub">${esc(ph.name)} — ${esc(ph.area)} • السعر النهائي يؤكده الصيدلي في تأكيد الطلب</div>
       <label class="f" for="phMeds">الأدوية المطلوبة (الاسم + الجرعة + الكمية)</label>
-      <textarea id="phMeds" rows="3" placeholder="مثال: بنادول إكسترا 500mg — علبة واحدة&#10;أوميبrazول 20mg — شريط"></textarea>
+      <textarea id="phMeds" rows="3" placeholder="مثال: بنادول إكسترا 500mg — علبة واحدة&#10;أوميبرازول 20mg — شريط"></textarea>
       <label class="f" for="phRx">صورة/ملف الوصفة (اختياري — PDF أو صورة)</label>
       <input type="file" id="phRx" accept=".pdf,image/png,image/jpeg" style="border:1.5px solid var(--line);border-radius:12px;padding:10px;width:100%">
       <label class="f" for="phMethod">طريقة الاستلام</label>
@@ -1308,6 +1308,8 @@ $("#retryBtn").onclick = () => { if (state.favOnly){resetAll();} else loadDoctor
   await loadDoctors();
   const dm = location.pathname.match(/\/doctor\/(\d+)/);
   if (dm) openProfile(parseInt(dm[1], 10));
+  const bkM = location.search.match(/[?&]book=(\d+)/);
+  if (bkM) openBooking(parseInt(bkM[1], 10)); // from SSR doctor page "احجز موعدك الآن" button
   if ("serviceWorker" in navigator) { try { navigator.serviceWorker.register("/sw.js").catch(()=>{}); } catch(e) {} }
 })();
 </script>

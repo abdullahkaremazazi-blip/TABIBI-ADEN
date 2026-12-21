@@ -402,6 +402,12 @@ step("admin login + stats + slot validation + create doctor OK");
   assert.ok(!("prescription_key" in r.json.order), "prescription storage key must never leak");
   const pharmRef = r.json.order.ref;
   step("pharmacy order with prescription uploaded: " + pharmRef);
+  // Regression (full audit): a >1MB file within the 2MB limit must upload fine (base64 inflates it past old 1MB body cap)
+  const bigPdf = Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(1_200_000, 120)]);
+  cookie = "";
+  r = await call("POST", "/api/pharmacy-orders", { pharmacyId: newPharm.id, patientName: "مريض اختبار", phone: "771234567", meds: "دواء اختبار الحجم الكبير", method: "pickup", fileName: "وصفة-كبيرة.pdf", mime: "application/pdf", dataBase64: bigPdf.toString("base64") });
+  assert.equal(r.status, 201, "1.2MB prescription must be accepted: " + JSON.stringify(r.json).slice(0, 200));
+  step("large prescription (1.2MB) upload OK");
 
   const pharmUser = await login(newPharm.phone);
   assert.equal(pharmUser.role, "pharmacy"); assert.equal(pharmUser.pharmacyId, newPharm.id);
