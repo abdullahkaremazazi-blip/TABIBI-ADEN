@@ -1,0 +1,9 @@
+{
+  "name": "tabibi-aden",
+  "version": "1.0.0",
+  "description": "طبيبي عدن - TABIBI ADEN | دليل الأطباء وحجز المواعيد في عدن",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  }
+}
