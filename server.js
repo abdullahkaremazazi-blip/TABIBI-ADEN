@@ -566,6 +566,10 @@ async function api(req, res, seg) {
     if (!user) return fail(req, res, 401, "سجل الدخول برقم جوالك لعرض طلباتك");
     return sendJson(req, res, 200, { ok: true, orders: store.listPharmacyOrdersByPhone(user.phone).map(enrichPharmacyOrder) });
   }
+  if (seg[1] === "me" && seg[2] === "notifications" && method === "GET") {
+    if (!user) return fail(req, res, 401, "سجل الدخول برقم جوالك لعرض إشعاراتك");
+    return sendJson(req, res, 200, { ok: true, notifications: store.listNotificationsByRecipient(user.phone, q.get("limit") || 20) });
+  }
 
   // -------------------------------------------------------------- doctors
   if (seg[1] === "doctors" && seg.length === 2 && method === "GET") {
@@ -2343,7 +2347,7 @@ const MANIFEST = {
   ],
 };
 const SW_JS = `
-const CACHE = "tabibi-v11";
+const CACHE = "tabibi-v12";
 const SHELL = ["/", "/icon.svg", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

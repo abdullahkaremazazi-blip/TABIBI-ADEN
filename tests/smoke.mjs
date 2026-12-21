@@ -1436,6 +1436,52 @@ step("admin login + stats + slot validation + create doctor OK");
   assert.deepEqual(r.json.doctor.insurance, ["خاص"], "doctor self-edit insurance list must persist");
   assert.equal(r.json.doctor.insurance_coverage["خاص"], 40, "doctor self-edit coverage must persist");
   step("L2 doctor self-edit: insurance + coverage persist");
+
+  // ---- §26 Phase L3: pagination, skeletons, unified search, share/rebook UI, in-app notifications ----
+  const homeRes3 = await fetch(BASE + "/");
+  const homeText3 = await homeRes3.text();
+  assert.equal(homeRes3.status, 200);
+  for (const marker of ['id="loadMoreBtn"', "loadMoreDoctors", "skeletonCards", "skel-card", "openUnifiedSearch", "runUnifiedSearch", "shareAppt", "reorderLab", "reorderPharm", "tabibi-notif-seen", "إشعاراتي", "بحث شامل", "شارك الحجز", "احجز مجدداً"]) {
+    assert.ok(homeText3.includes(marker), "homepage missing L3 marker: " + marker);
+  }
+  step("L3 homepage markers: pagination + skeletons + unified search + share/rebook + notifications");
+
+  // Doctors pagination API (limit/offset + total)
+  const pg1 = await call("GET", "/api/doctors?limit=5&offset=0");
+  assert.equal(pg1.status, 200, JSON.stringify(pg1.json));
+  assert.equal(pg1.json.doctors.length, 5);
+  assert.ok(pg1.json.total >= 5, "total must be reported");
+  const pg2 = await call("GET", "/api/doctors?limit=5&offset=5");
+  assert.equal(pg2.status, 200);
+  assert.ok(pg2.json.doctors.length >= 1 && pg2.json.doctors[0].id !== pg1.json.doctors[0].id, "second page must differ");
+  step("L3 doctors pagination: page1/page2 distinct, total reported");
+
+  // Unified search backends
+  const um = await call("GET", "/api/medicines?q=" + encodeURIComponent("باراسيتامول"));
+  assert.equal(um.status, 200); assert.ok(Array.isArray(um.json.medicines));
+  const ut = await call("GET", "/api/lab-tests?q=" + encodeURIComponent("سكر"));
+  assert.equal(ut.status, 200); assert.ok(Array.isArray(ut.json.results));
+  step("L3 unified search backends: medicines + lab-tests respond");
+
+  // In-app notifications: booking + confirmation create patient-visible rows
+  cookie = "";
+  r = await call("GET", "/api/me/notifications");
+  assert.equal(r.status, 401, "notifications require login");
+  const nSlot = await pickFreeSlot(doctor.id);
+  r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض إشعارات L3", phone: "771234567", date: nSlot.date, slot: nSlot.slot });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const nRef = r.json.appointment.ref;
+  await login(doctor.phone);
+  r = await call("PATCH", `/api/appointments/${nRef}/status`, { status: "confirmed" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  await login("771234567");
+  r = await call("GET", "/api/me/notifications?limit=20");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const mine = (r.json.notifications || []).filter((n) => n.ref === nRef);
+  assert.ok(mine.length >= 1, "patient notifications must include the booking ref");
+  assert.ok(mine.some((n) => String(n.message).includes(nRef)), "notification message must mention the ref");
+  assert.ok(mine.every((n) => n.created_at && n.message), "notifications carry message + timestamp");
+  step("L3 notifications: created+confirmed rows visible to the patient, login required");
 }
 
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

@@ -1,6 +1,6 @@
 {
   "name": "tabibi-aden",
-  "version": "2.15.0",
+  "version": "2.16.0",
   "description": "طبيبي عدن - TABIBI ADEN | دليل الأطباء وحجز المواعيد في عدن (API + SQLite + PWA)",
   "private": true,
   "engines": {
