@@ -534,4 +534,96 @@ step("admin login + stats + slot validation + create doctor OK");
   step("finance report JSON + CSV export OK, commission math verified (10% of 6000 = 600)");
 }
 
+
+// 14) Phase F: signed action links, family members, lab sample tracking, audit log, SEO pages
+{
+  // Signed one-tap cancel link taken from the actual SMS notification record
+  const slotF = await pickFreeSlot(doctor.id);
+  cookie = "";
+  r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض رابط", phone: "771234567", date: slotF.date, slot: slotF.slot });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const refF = r.json.appointment.ref;
+  await login(adminPhone);
+  r = await call("GET", "/api/admin/notifications?ref=" + encodeURIComponent(refF));
+  const tokMatch = JSON.stringify(r.json).match(/\/action\/([A-Za-z0-9._-]+)/);
+  assert.ok(tokMatch, "booking notification must contain a signed action link");
+  const actionTok = tokMatch[1];
+  cookie = "";
+  r = await call("GET", "/api/action/" + actionTok);
+  assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(r.json.ref, refF);
+  r = await call("GET", "/api/action/" + actionTok + "x");
+  assert.equal(r.status, 401, "tampered action token must be rejected");
+  r = await call("POST", "/api/action/" + actionTok + "/cancel", {});
+  assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(r.json.status, "cancelled");
+  r = await call("POST", "/api/action/" + actionTok + "/cancel", {});
+  assert.equal(r.status, 409, "second cancel via link must be rejected (already cancelled)");
+  const pageF = await fetch(BASE + "/action/" + actionTok);
+  assert.equal(pageF.status, 200); assert.ok((await pageF.text()).includes("طبيبي عدن"));
+  step("signed action link: summary + one-tap cancel OK, tamper/replay rejected, landing page serves");
+
+  // Family members (session-scoped)
+  await login("771234567");
+  r = await call("POST", "/api/me/family", { name: "أم الفحص العائلي", relation: "والدة" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const famId = r.json.member.id;
+  r = await call("GET", "/api/me/family");
+  assert.ok(r.json.members.some((m) => m.id === famId));
+  r = await call("DELETE", "/api/me/family/" + famId);
+  assert.equal(r.status, 200);
+  r = await call("GET", "/api/me/family");
+  assert.ok(!r.json.members.some((m) => m.id === famId));
+  cookie = "";
+  r = await call("GET", "/api/me/family");
+  assert.equal(r.status, 401, "family list must require login");
+  step("family members add/list/delete OK, login required");
+
+  // Lab sample tracking: lab advances, patient sees, patient cannot forge
+  const labsF = (await call("GET", "/api/labs")).json.labs;
+  const labF = labsF[0];
+  const dF = await pickFreeSlot(doctor.id);
+  cookie = "";
+  let labOrderF = null;
+  for (const slot of labF.slots) {
+    r = await call("POST", "/api/lab-orders", { labId: labF.id, patientName: "مريض عينة", phone: "771234567", date: dF.date, slot, testIndexes: [0] });
+    if (r.status === 201) { labOrderF = r.json.order; break; }
+  }
+  assert.ok(labOrderF, "could not book a lab order for sample tracking test");
+  r = await call("PATCH", `/api/lab-orders/${labOrderF.ref}/sample`, { sampleStatus: "received", phone: "771234567" });
+  assert.equal(r.status, 403, "patient must not forge sample status");
+  await login(labF.phone);
+  r = await call("PATCH", `/api/lab-orders/${labOrderF.ref}/sample`, { sampleStatus: "received" });
+  assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(r.json.order.sample_status, "received");
+  r = await call("PATCH", `/api/lab-orders/${labOrderF.ref}/sample`, { sampleStatus: "bogus" });
+  assert.equal(r.status, 400);
+  await login("771234567");
+  r = await call("GET", "/api/me/lab-orders");
+  assert.ok(r.json.orders.some((o) => o.ref === labOrderF.ref && o.sample_status === "received"), "patient must see sample status");
+  step("lab sample tracking OK (received visible to patient, forged rejected)");
+
+  // Audit log: admin actions recorded, patients blocked
+  await login(adminPhone);
+  r = await call("GET", "/api/admin/audit?limit=30");
+  assert.equal(r.status, 200, JSON.stringify(r.json).slice(0, 200));
+  assert.ok(r.json.entries.some((e) => e.action === "doctor.create"), "audit must contain doctor.create");
+  assert.ok(r.json.entries.some((e) => e.action === "laborder.sample"), "audit must contain laborder.sample");
+  await login("771234567");
+  r = await call("GET", "/api/admin/audit");
+  assert.equal(r.status, 403, "audit log must be admin-only");
+  step("audit log records admin/facility actions, admin-only access");
+
+  // SEO pages for labs + pharmacies render with structured data; sitemap lists them
+  const labPage = await fetch(BASE + `/lab/${labF.id}`);
+  assert.equal(labPage.status, 200);
+  const labHtml = await labPage.text();
+  assert.ok(labHtml.includes("MedicalBusiness") && labHtml.includes(labF.name));
+  const pharmF = (await call("GET", "/api/pharmacies")).json.pharmacies[0];
+  const pharmPage = await fetch(BASE + `/pharmacy/${pharmF.id}`);
+  assert.equal(pharmPage.status, 200);
+  const pharmHtml = await pharmPage.text();
+  assert.ok(pharmHtml.includes('"Pharmacy"') && pharmHtml.includes(pharmF.name));
+  const smF = await (await fetch(BASE + "/sitemap.xml")).text();
+  assert.ok(smF.includes("/lab/") && smF.includes("/pharmacy/"), "sitemap must list lab + pharmacy pages");
+  step("SSR SEO pages for labs/pharmacies OK + sitemap includes them");
+}
+
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

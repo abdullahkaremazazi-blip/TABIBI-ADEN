@@ -13,6 +13,8 @@ jobs:
           node-version: "22"
       - name: Syntax checks
         run: npm run check
+      - name: Build Docker image
+        run: docker build -t tabibi-aden:ci .
       - name: Start mock payment gateway
         run: |
           cat > /tmp/mock-gateway.mjs <<'JS'

@@ -151,6 +151,52 @@ function saveUploadedFile(buf, ext) {
   fs.writeFileSync(path.join(dir, key), buf);
   return key;
 }
+// Phase F: signed one-tap action links (cancel from SMS without login) + audit log
+function baseUrl(req) {
+  const env = (process.env.APP_BASE_URL || "").replace(/\/$/, "");
+  if (env) return env;
+  if (req) {
+    const proto = (req.headers["x-forwarded-proto"] || "http").split(",")[0];
+    if (req.headers.host) return `${proto}://${req.headers.host}`;
+  }
+  return `http://127.0.0.1:${PORT}`;
+}
+function actionSecret() {
+  return process.env.ACTION_LINK_SECRET || process.env.PAYMENT_WEBHOOK_SECRET || (IS_PROD ? "" : "dev-action-secret");
+}
+function makeActionToken(type, ref) {
+  const secret = actionSecret();
+  if (!secret) return null;
+  const payload = Buffer.from(JSON.stringify({ t: type, r: ref, exp: Date.now() + 7 * 86400000 })).toString("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(payload).digest("hex").slice(0, 32);
+  return payload + "." + sig;
+}
+function verifyActionToken(token) {
+  const secret = actionSecret();
+  if (!secret) return null;
+  const [payload, sig] = String(token || "").split(".");
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac("sha256", secret).update(payload).digest("hex").slice(0, 32);
+  const a = Buffer.from(sig), b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const o = JSON.parse(Buffer.from(payload, "base64url").toString("utf-8"));
+    if (!o.r || !o.t || !o.exp || o.exp < Date.now()) return null;
+    return o;
+  } catch { return null; }
+}
+function actionLink(type, ref, req) {
+  const tok = makeActionToken(type, ref);
+  return tok ? `${baseUrl(req)}/action/${tok}` : "";
+}
+function audit(user, action, entityType, entityId, detail) {
+  try {
+    store.addAudit({
+      actorPhone: user ? user.phone : "", actorRole: user ? user.role : "system",
+      action, entityType, entityId, detail: String(detail || "").slice(0, 500),
+    });
+  } catch {}
+}
 const LAB_STATUSES = ["pending", "confirmed", "completed", "cancelled"];
 const PHARM_STATUSES = ["pending", "confirmed", "preparing", "delivered", "cancelled"];
 function enrichLabOrder(o) {
@@ -241,8 +287,9 @@ async function notify(ref, kind, appt, doctor) {
     rescheduled: { patient: `تم تعديل موعد حجزك ${ref} لدى ${doctor.name} إلى ${dayLabel(appt.date)} الساعة ${appt.slot}. — طبيبي عدن`, clinic: `عُدّل الحجز ${ref} (${appt.patient_name}) إلى ${dayLabel(appt.date)} ${appt.slot}.` },
   };
   const t = templates[kind] || templates.created;
+  const apptLink = ["created", "reminder"].includes(kind) ? actionLink("appt", ref) : "";
   const jobs = [
-    { channel: "sms", recipient: appt.phone, message: t.patient },
+    { channel: "sms", recipient: appt.phone, message: t.patient + (apptLink ? ` للإلغاء بنقرة واحدة دون تسجيل دخول: ${apptLink}` : "") },
     ...(doctor.whatsapp ? [{ channel: "whatsapp", recipient: doctor.whatsapp, message: t.clinic }] : []),
   ];
   for (const j of jobs) await sendNotification(ref, kind, j);
@@ -294,12 +341,12 @@ function runReminders() {
     }
     for (const o of store.dueLabReminders()) {
       const lab = store.getLab(o.lab_id);
-      sendNotification(o.ref, "lab-reminder", { channel: "sms", recipient: o.phone, message: `تذكير: موعد سحب تحاليلك لدى ${lab ? lab.name : "المختبر"} غداً ${o.date} الساعة ${o.slot} (${o.home_collection ? "سحب منزلي" : "حضور للمختبر"}) — رقم الطلب ${o.ref}.` })
+      sendNotification(o.ref, "lab-reminder", { channel: "sms", recipient: o.phone, message: `تذكير: موعد سحب تحاليلك لدى ${lab ? lab.name : "المختبر"} غداً ${o.date} الساعة ${o.slot} (${o.home_collection ? "سحب منزلي" : "حضور للمختبر"}) — رقم الطلب ${o.ref}.${actionLink("lab", o.ref) ? " للإلغاء بنقرة: " + actionLink("lab", o.ref) : ""}` })
         .then(() => store.markLabReminderSent(o.ref));
     }
     for (const o of store.stalePharmacyReminders()) {
       const pharm = store.getPharmacy(o.pharmacy_id);
-      sendNotification(o.ref, "pharmacy-reminder", { channel: "sms", recipient: o.phone, message: `طلبك ${o.ref} لدى ${pharm ? pharm.name : "الصيدلية"} قيد المراجعة منذ ساعتين — سنتابع مع الصيدلية ونعلمك بأي تحديث.` })
+      sendNotification(o.ref, "pharmacy-reminder", { channel: "sms", recipient: o.phone, message: `طلبك ${o.ref} لدى ${pharm ? pharm.name : "الصيدلية"} قيد المراجعة منذ ساعتين — سنتابع مع الصيدلية ونعلمك بأي تحديث.${actionLink("pharm", o.ref) ? " للإلغاء بنقرة: " + actionLink("pharm", o.ref) : ""}` })
         .then(() => store.markPharmacyReminderSent(o.ref));
     }
   } catch (e) { console.error("[reminders]", e.message); }
@@ -574,6 +621,7 @@ async function api(req, res, seg) {
         if (!["unpaid", "paid_at_clinic"].includes(body.paymentStatus)) return fail(req, res, 400, "حالة دفع غير صالحة");
       }
       store.setAppointmentStatus(appt.ref, to);
+      audit(user, "appointment.status", "appointment", appt.ref, `${appt.status} -> ${to}`);
       if (body.paymentStatus) store.updateAppointmentPayment(appt.ref, body.paymentStatus, ["cash", "wallet", "card"].includes(body.paymentMethod) ? body.paymentMethod : undefined);
       const updated = store.getAppointmentByRef(appt.ref);
       const d = store.getDoctor(appt.doctor_id);
@@ -775,6 +823,86 @@ async function api(req, res, seg) {
     if (!roles.includes(user.role)) { fail(req, res, 403, msg || "غير مصرّح"); return false; }
     return true;
   };
+  // ------------------------------------------------- Phase F: action links, family, sample tracking
+  if (seg[1] === "action" && seg[2] && method === "GET" && !seg[3]) {
+    const v = verifyActionToken(seg[2]);
+    if (!v) return fail(req, res, 401, "رابط غير صالح أو منتهٍ — افتح التطبيق وسجّل الدخول");
+    let summary = null;
+    if (v.t === "appt") { const a = store.getAppointmentByRef(v.r); if (a) summary = { type: "appt", ref: a.ref, status: a.status, title: "حجز طبيب", detail: `${a.date} الساعة ${a.slot}` }; }
+    else if (v.t === "lab") { const o = store.getLabOrderByRef(v.r); if (o) summary = { type: "lab", ref: o.ref, status: o.status, title: "طلب تحاليل", detail: `${o.date} الساعة ${o.slot}` }; }
+    else if (v.t === "pharm") { const o = store.getPharmacyOrderByRef(v.r); if (o) summary = { type: "pharm", ref: o.ref, status: o.status, title: "طلب دواء", detail: o.delivery_method === "delivery" ? "توصيل منزلي" : "استلام من الفرع" }; }
+    if (!summary) return fail(req, res, 404, "الطلب المرتبط بهذا الرابط غير موجود");
+    return sendJson(req, res, 200, { ok: true, ...summary });
+  }
+  if (seg[1] === "action" && seg[2] && seg[3] === "cancel" && method === "POST") {
+    if (rateLimited("action:" + ipOf(req), 10, 60 * 1000)) return fail(req, res, 429, "طلبات كثيرة، انتظر قليلاً");
+    const v = verifyActionToken(seg[2]);
+    if (!v) return fail(req, res, 401, "رابط غير صالح أو منتهٍ — افتح التطبيق وسجّل الدخول");
+    if (v.t === "appt") {
+      const a = store.getAppointmentByRef(v.r);
+      if (!a) return fail(req, res, 404, "الحجز غير موجود");
+      if (a.status === "cancelled") return fail(req, res, 409, "هذا الحجز ملغي أصلاً");
+      if (a.status === "completed") return fail(req, res, 409, "لا يمكن إلغاء حجز مكتمل");
+      store.setAppointmentStatus(a.ref, "cancelled");
+      audit(user, "appointment.cancel.link", "appointment", a.ref, "cancelled via signed SMS link");
+      const d = store.getDoctor(a.doctor_id);
+      const updated = store.getAppointmentByRef(a.ref);
+      if (d) { notify(a.ref, "cancelled", updated, d); notifyWaitlist(d, a.date, a.slot); }
+      return sendJson(req, res, 200, { ok: true, ref: a.ref, status: "cancelled" });
+    }
+    if (v.t === "lab") {
+      const o = store.getLabOrderByRef(v.r);
+      if (!o) return fail(req, res, 404, "طلب التحاليل غير موجود");
+      if (["completed", "cancelled"].includes(o.status)) return fail(req, res, 409, "هذا الطلب مغلق نهائياً");
+      store.setLabOrderStatus(o.ref, "cancelled");
+      audit(user, "laborder.cancel.link", "lab_order", o.ref, "cancelled via signed SMS link");
+      const lab = store.getLab(o.lab_id);
+      if (lab && lab.whatsapp) sendNotification(o.ref, "lab-status", { channel: "whatsapp", recipient: lab.whatsapp, message: `أُلغي طلب التحاليل ${o.ref} (${o.patient_name}) من المريض برابط الإلغاء.` });
+      return sendJson(req, res, 200, { ok: true, ref: o.ref, status: "cancelled" });
+    }
+    if (v.t === "pharm") {
+      const o = store.getPharmacyOrderByRef(v.r);
+      if (!o) return fail(req, res, 404, "طلب الدواء غير موجود");
+      if (["delivered", "cancelled"].includes(o.status)) return fail(req, res, 409, "هذا الطلب مغلق نهائياً");
+      store.setPharmacyOrderStatus(o.ref, "cancelled");
+      audit(user, "pharmacyorder.cancel.link", "pharmacy_order", o.ref, "cancelled via signed SMS link");
+      const pharm = store.getPharmacy(o.pharmacy_id);
+      if (pharm && pharm.whatsapp) sendNotification(o.ref, "pharmacy-status", { channel: "whatsapp", recipient: pharm.whatsapp, message: `أُلغي طلب الدواء ${o.ref} (${o.patient_name}) من المريض برابط الإلغاء.` });
+      return sendJson(req, res, 200, { ok: true, ref: o.ref, status: "cancelled" });
+    }
+    return fail(req, res, 400, "نوع رابط غير معروف");
+  }
+  if (seg[1] === "me" && seg[2] === "family" && method === "GET") {
+    if (!user) return fail(req, res, 401, "سجل الدخول برقم جوالك لإدارة أفراد عائلتك");
+    return sendJson(req, res, 200, { ok: true, members: store.listFamilyMembers(user.phone) });
+  }
+  if (seg[1] === "me" && seg[2] === "family" && method === "POST") {
+    if (!user) return fail(req, res, 401, "سجل الدخول برقم جوالك لإدارة أفراد عائلتك");
+    const name = cleanStr(body.name, 80);
+    if (name.length < 2) return fail(req, res, 400, "أدخل اسم فرد العائلة");
+    const member = store.addFamilyMember(user.phone, name, cleanStr(body.relation, 30) || "أخرى");
+    return sendJson(req, res, 201, { ok: true, member });
+  }
+  if (seg[1] === "me" && seg[2] === "family" && seg[3] && method === "DELETE") {
+    if (!user) return fail(req, res, 401, "سجل الدخول برقم جوالك لإدارة أفراد عائلتك");
+    if (!store.deleteFamilyMember(parseInt(seg[3], 10), user.phone)) return fail(req, res, 404, "فرد العائلة غير موجود");
+    return sendJson(req, res, 200, { ok: true });
+  }
+  if (seg[1] === "lab-orders" && seg[2] && seg[3] === "sample" && method === "PATCH") {
+    const order = store.getLabOrderByRef(cleanStr(seg[2], 20).toUpperCase());
+    if (!order) return fail(req, res, 404, "طلب التحاليل غير موجود");
+    const isLab = user && ((user.role === "lab" && user.lab_id === order.lab_id) || user.role === "admin");
+    if (!isLab) return fail(req, res, 403, "تتبع العينة من المختبر صاحب الطلب فقط");
+    const sampleStatus = cleanStr(body.sampleStatus, 20);
+    if (!["received", "in_analysis", "ready"].includes(sampleStatus)) return fail(req, res, 400, "حالة عينة غير صالحة");
+    store.setLabSampleStatus(order.ref, sampleStatus);
+    audit(user, "laborder.sample", "lab_order", order.ref, `sample -> ${sampleStatus}`);
+    const lab = store.getLab(order.lab_id);
+    const label = { received: "تم استلام العينة في المختبر", in_analysis: "العينة قيد التحليل الآن", ready: "التحليل جاهز — التقرير في التطبيق" }[sampleStatus];
+    sendNotification(order.ref, "lab-sample", { channel: "sms", recipient: order.phone, message: `تحديث عينة طلبك ${order.ref} لدى ${lab ? lab.name : "المختبر"}: ${label}.` });
+    return sendJson(req, res, 200, { ok: true, order: enrichLabOrder(store.getLabOrderByRef(order.ref)) });
+  }
+
   // ------------------------------------------------- Phase E: results, inventory, ratings
   // Medicines: public availability search across pharmacies
   if (seg[1] === "medicines" && seg.length === 2 && method === "GET") {
@@ -842,6 +970,8 @@ async function api(req, res, seg) {
     if (up.error) return fail(req, res, 400, up.error);
     const key = saveUploadedFile(up.buf, up.ext);
     const rec = store.addLabResult({ ref: order.ref, labId: order.lab_id, fileName: cleanStr(body.fileName, 100) || key, mime: body.mime, size: up.buf.length, storageKey: key, note: cleanStr(body.note, 300) });
+    if (order.sample_status !== "ready") store.setLabSampleStatus(order.ref, "ready");
+    audit(user, "labresult.upload", "lab_order", order.ref, rec.file_name);
     const lab = store.getLab(order.lab_id);
     sendNotification(order.ref, "lab-result", { channel: "sms", recipient: order.phone, message: `نتيجة تحليلك لدى ${lab ? lab.name : "المختبر"} جاهزة الآن (${rec.file_name}) — افتح «حجوزاتي وطلباتي» في طبيبي عدن لتنزيل التقرير.` });
     const { storage_key, ...pub } = rec;
@@ -949,7 +1079,7 @@ async function api(req, res, seg) {
     let order;
     try { order = store.createLabOrder({ ref, labId: lab.id, patientName, phone, date, slot, tests, total, homeCollection, notes: cleanStr(body.notes, 500) }); }
     catch (e) { if (e.code === "SLOT_TAKEN") return fail(req, res, 409, "هذا الوقت محجوز أصلاً في المختبر — اختر وقتاً آخر", "SLOT_TAKEN"); throw e; }
-    if (lab.whatsapp) sendNotification(ref, "lab-order", { channel: "whatsapp", recipient: lab.whatsapp, message: `طلب تحاليل جديد ${ref} من ${patientName} في ${date} ${slot} (المجموع ${total} ر.ي)${homeCollection ? " — سحب منزلي" : ""}. أكّد الطلب من لوحة المختبر.` });
+    if (lab.whatsapp) sendNotification(ref, "lab-order", { channel: "whatsapp", recipient: lab.whatsapp, message: `طلب تحاليل جديد ${ref} من ${patientName} في ${date} ${slot} (المجموع ${total} ر.ي)${homeCollection ? " — سحب منزلي" : ""}. أكّد الطلب من لوحة المختبر.${actionLink("lab", ref, req) ? " للإلغاء بنقرة: " + actionLink("lab", ref, req) : ""}` });
     return sendJson(req, res, 201, { ok: true, order: enrichLabOrder(order) });
   }
   if (seg[1] === "lab" && seg[2] === "orders" && method === "GET") {
@@ -981,6 +1111,8 @@ async function api(req, res, seg) {
     if (!isLab && status !== "cancelled") return fail(req, res, 403, "يمكنك إلغاء طلبك فقط؛ التأكيد والإتمام من المختبر");
     if (status === "completed" && !isLab) return fail(req, res, 403, "الإتمام من المختبر فقط");
     store.setLabOrderStatus(order.ref, status);
+    if (status === "completed" && !order.sample_status) store.setLabSampleStatus(order.ref, "ready");
+    audit(user, "laborder.status", "lab_order", order.ref, `${order.status} -> ${status}`);
     const lab = store.getLab(order.lab_id);
     if (isLab) sendNotification(order.ref, "lab-status", { channel: "sms", recipient: order.phone, message: `تحديث طلب التحاليل ${order.ref} لدى ${lab ? lab.name : "المختبر"}: ${status === "confirmed" ? "تم التأكيد — بانتظارك في الموعد" : status === "completed" ? "اكتمل السحب/التحليل — النتائج تصل عبر المختبر" : "أُلغي الطلب"}.` });
     return sendJson(req, res, 200, { ok: true, order: enrichLabOrder(store.getLabOrderByRef(order.ref)) });
@@ -1035,7 +1167,7 @@ async function api(req, res, seg) {
     }
     const ref = bookingRef().replace("ADN-", "PHR-");
     const order = store.createPharmacyOrder({ ref, pharmacyId: pharm.id, patientName, phone, meds, notes: cleanStr(body.notes, 500), deliveryMethod, address: deliveryMethod === "delivery" ? address : "", prescriptionKey, prescriptionName, prescriptionMime });
-    if (pharm.whatsapp) sendNotification(ref, "pharmacy-order", { channel: "whatsapp", recipient: pharm.whatsapp, message: `طلب دواء جديد ${ref} من ${patientName} (${deliveryMethod === "delivery" ? "توصيل منزلي" : "استلام من الفرع"})${body.dataBase64 ? " مع وصفة مرفقة" : ""}. راجعه وأدخل السعر من لوحة الصيدلية.` });
+    if (pharm.whatsapp) sendNotification(ref, "pharmacy-order", { channel: "whatsapp", recipient: pharm.whatsapp, message: `طلب دواء جديد ${ref} من ${patientName} (${deliveryMethod === "delivery" ? "توصيل منزلي" : "استلام من الفرع"})${body.dataBase64 ? " مع وصفة مرفقة" : ""}. راجعه وأدخل السعر من لوحة الصيدلية.${actionLink("pharm", ref, req) ? " للإلغاء بنقرة: " + actionLink("pharm", ref, req) : ""}` });
     return sendJson(req, res, 201, { ok: true, order: enrichPharmacyOrder(order) });
   }
   if (seg[1] === "pharmacy" && seg[2] === "orders" && method === "GET") {
@@ -1083,6 +1215,7 @@ async function api(req, res, seg) {
       if (!(quotePrice >= 0)) return fail(req, res, 400, "أدخل السعر الإجمالي (ر.ي) لتأكيد الطلب");
     }
     store.setPharmacyOrderStatus(order.ref, status, quotePrice);
+    audit(user, "pharmacyorder.status", "pharmacy_order", order.ref, `${order.status} -> ${status}${quotePrice !== undefined ? " quote=" + quotePrice : ""}`);
     const pharm = store.getPharmacy(order.pharmacy_id);
     if (isPharm) sendNotification(order.ref, "pharmacy-status", { channel: "sms", recipient: order.phone, message: `تحديث طلب الدواء ${order.ref} لدى ${pharm ? pharm.name : "الصيدلية"}: ${status === "confirmed" ? `تم التأكيد — الإجمالي ${quotePrice} ر.ي` : status === "preparing" ? "جارٍ تجهيز طلبك" : status === "delivered" ? "تم تسليم طلبك بنجاح" : "أُلغي الطلب"}.` });
     return sendJson(req, res, 200, { ok: true, order: enrichPharmacyOrder(store.getPharmacyOrderByRef(order.ref)) });
@@ -1183,12 +1316,14 @@ async function api(req, res, seg) {
         phone: phone || "", whatsapp: phone || "", hours: cleanStr(body.hours, 60),
         slots, tests: tc.tests || [], homeCollection: !!body.homeCollection,
       });
+      audit(user, "lab.create", "lab", lab.id, lab.name);
       return sendJson(req, res, 201, { ok: true, lab });
     }
     if (seg[2] === "labs" && seg[4] === "active" && method === "PATCH") {
       const id = Number(seg[3]);
       if (!store.getLab(id)) return fail(req, res, 404, "المختبر غير موجود");
       store.setLabActive(id, body.active !== false);
+      audit(user, body.active === false ? "lab.deactivate" : "lab.activate", "lab", id, "");
       return sendJson(req, res, 200, { ok: true, lab: store.getLab(id) });
     }
     if (seg[2] === "pharmacies" && method === "POST") {
@@ -1201,13 +1336,18 @@ async function api(req, res, seg) {
         delivery: !!body.delivery, deliveryFee: fee >= 0 ? fee : 0, is24h: !!body.is24h,
         services: Array.isArray(body.services) ? body.services.map((s) => cleanStr(s, 60)).filter(Boolean).slice(0, 12) : [],
       });
+      audit(user, "pharmacy.create", "pharmacy", pharm.id, pharm.name);
       return sendJson(req, res, 201, { ok: true, pharmacy: pharm });
     }
     if (seg[2] === "pharmacies" && seg[4] === "active" && method === "PATCH") {
       const id = Number(seg[3]);
       if (!store.getPharmacy(id)) return fail(req, res, 404, "الصيدلية غير موجودة");
       store.setPharmacyActive(id, body.active !== false);
+      audit(user, body.active === false ? "pharmacy.deactivate" : "pharmacy.activate", "pharmacy", id, "");
       return sendJson(req, res, 200, { ok: true, pharmacy: store.getPharmacy(id) });
+    }
+    if (seg[2] === "audit" && method === "GET") {
+      return sendJson(req, res, 200, { ok: true, entries: store.listAudit(parseInt(q.get("limit") || "100", 10)) });
     }
     if (seg[2] === "finance" && method === "GET") {
       const from = cleanStr(q.get("from") || "", 10), to = cleanStr(q.get("to") || "", 10);
@@ -1215,6 +1355,7 @@ async function api(req, res, seg) {
       const rateRaw = q.get("rate") !== null ? parseFloat(q.get("rate")) : parseFloat(process.env.COMMISSION_RATE || "0.05");
       if (!(rateRaw >= 0 && rateRaw <= 0.5)) return fail(req, res, 400, "نسبة العمولة يجب أن تكون بين 0 و0.5");
       const rate = Math.round(rateRaw * 10000) / 10000;
+      audit(user, "finance.view", "report", "", `rate=${rate} from=${from || "-"} to=${to || "-"} format=${q.get("format") || "json"}`);
       const data = store.finance(from, to);
       const typeAr = { doctor: "عيادة/طبيب", lab: "مختبر", pharmacy: "صيدلية" };
       const rows = [...data.doctors, ...data.labs, ...data.pharmacies]
@@ -1274,12 +1415,14 @@ async function api(req, res, seg) {
         insurance: insCheck.insurance || [],
         teleconsult: teleArr,
       });
+      audit(user, "doctor.create", "doctor", doctor.id, doctor.name);
       return sendJson(req, res, 201, { ok: true, doctor });
     }
     if (seg[2] === "doctors" && seg[4] === "active" && method === "PATCH") {
       const id = Number(seg[3]);
       if (!store.getDoctor(id)) return fail(req, res, 404, "الطبيب غير موجود");
       store.setDoctorActive(id, body.active !== false);
+      audit(user, body.active === false ? "doctor.deactivate" : "doctor.activate", "doctor", id, "");
       return sendJson(req, res, 200, { ok: true, doctor: store.getDoctor(id) });
     }
   }
@@ -1376,6 +1519,121 @@ ${reviews ? `<h2>أحدث التقييمات الموثقة</h2><ul>${reviews}</
   res.end(html);
 }
 
+function serveLabPage(req, res, id) {
+  const l = store.getLab(id);
+  if (!l || !l.active) { res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" }); return res.end("404 - المختبر غير موجود"); }
+  const proto = (req.headers["x-forwarded-proto"] || "http").split(",")[0];
+  const base = `${proto}://${req.headers.host || "localhost"}`;
+  const canonical = `${base}/lab/${l.id}`;
+  const tests = (l.tests || []).map((x) => `<li>${escHtml(x.name)} — ${Number(x.price).toLocaleString("en-US")} ر.ي${x.fasting ? " (صيام مطلوب)" : ""}</li>`).join("");
+  const minPrice = l.tests && l.tests.length ? Math.min(...l.tests.map((x) => x.price)) : 0;
+  const ld = {
+    "@context": "https://schema.org", "@type": "MedicalBusiness", name: l.name,
+    telephone: l.phone ? "+967" + l.phone : undefined,
+    address: { "@type": "PostalAddress", streetAddress: l.address || l.name, addressLocality: l.area + " - عدن", addressCountry: "YE" },
+    ...(l.reviews_count ? { aggregateRating: { "@type": "AggregateRating", ratingValue: l.rating, reviewCount: l.reviews_count } } : {}),
+    ...(minPrice ? { offers: { "@type": "Offer", price: minPrice, priceCurrency: "YER", availability: "https://schema.org/InStock" } } : {}),
+  };
+  const title = `${l.name} — مختبر تحاليل في ${l.area} | طبيبي عدن`;
+  const desc = `${l.name} مختبر تحاليل طبية في ${l.area}، عدن. ${l.homeCollection ? "سحب منزلي متوفر. " : ""}فحوصات بأسعار واضحة ونتائج رقمية عبر طبيبي عدن.`;
+  const html = `<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escHtml(title)}</title><meta name="description" content="${escHtml(desc)}">
+<link rel="canonical" href="${canonical}">
+<meta property="og:title" content="${escHtml(title)}"><meta property="og:description" content="${escHtml(desc)}">
+<meta property="og:type" content="website"><meta property="og:url" content="${canonical}">
+<link rel="icon" href="/icon.svg">
+<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, "\\u003c")}</script>
+<style>body{font-family:Tahoma,Arial,sans-serif;background:#f4f8f7;color:#12312e;margin:0}.wrap{max-width:760px;margin:auto;padding:28px 18px}.card{background:#fff;border:1px solid #dce9e5;border-radius:18px;padding:24px;box-shadow:0 10px 30px rgba(14,124,107,.1)}h1{color:#0a5f52;margin:0 0 4px}.meta{color:#6b7f7a;line-height:1.9}li{line-height:2}.cta{display:inline-block;background:#0e7c6b;color:#fff;font-weight:bold;padding:13px 26px;border-radius:12px;text-decoration:none;margin-top:14px}</style>
+</head><body><div class="wrap"><div class="card">
+<div class="meta">🧪 طبيبي عدن — TABIBI ADEN</div>
+<h1>${escHtml(l.name)}</h1>
+<div><b>مختبر تحاليل طبية</b> • ${l.reviews_count ? `★ ${escHtml(l.rating)} (${escHtml(l.reviews_count)} تقييم)` : ""}</div>
+<div class="meta">📍 ${escHtml(l.address || l.area)}<br>🕘 ساعات العمل: ${escHtml(l.hours || "—")}<br>${l.homeCollection ? "🏠 سحب منزلي متوفر<br>" : ""}${l.phone ? `📞 <a dir="ltr" href="tel:+967${escHtml(l.phone)}">+967${escHtml(l.phone)}</a>` : ""}</div>
+${tests ? `<h2>الفحوصات والأسعار</h2><ul>${tests}</ul>` : ""}
+<a class="cta" href="/?lab=${l.id}">احجز تحليلك الآن ←</a>
+</div></div></body></html>`;
+  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache" });
+  res.end(html);
+}
+
+function servePharmacyPage(req, res, id) {
+  const ph = store.getPharmacy(id);
+  if (!ph || !ph.active) { res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" }); return res.end("404 - الصيدلية غير موجودة"); }
+  const proto = (req.headers["x-forwarded-proto"] || "http").split(",")[0];
+  const base = `${proto}://${req.headers.host || "localhost"}`;
+  const canonical = `${base}/pharmacy/${ph.id}`;
+  const meds = store.listMedicinesForPharmacy(ph.id, false).slice(0, 10).map((m) => `<li>${escHtml(m.name)} ${escHtml(m.generic_name || "")} — ${Number(m.price).toLocaleString("en-US")} ر.ي</li>`).join("");
+  const ld = {
+    "@context": "https://schema.org", "@type": "Pharmacy", name: ph.name,
+    telephone: ph.phone ? "+967" + ph.phone : undefined,
+    address: { "@type": "PostalAddress", streetAddress: ph.address || ph.name, addressLocality: ph.area + " - عدن", addressCountry: "YE" },
+    ...(ph.reviews_count ? { aggregateRating: { "@type": "AggregateRating", ratingValue: ph.rating, reviewCount: ph.reviews_count } } : {}),
+  };
+  const title = `${ph.name} — صيدلية في ${ph.area} | طبيبي عدن`;
+  const desc = `${ph.name} صيدلية في ${ph.area}، عدن. ${ph.delivery ? `توصيل منزلي (${Number(ph.deliveryFee || 0).toLocaleString("en-US")} ر.ي). ` : ""}${ph.is24h ? "مفتوحة 24 ساعة. " : ""}اطلب دواءك بوصفة أو بأسماء الأدوية عبر طبيبي عدن.`;
+  const html = `<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escHtml(title)}</title><meta name="description" content="${escHtml(desc)}">
+<link rel="canonical" href="${canonical}">
+<meta property="og:title" content="${escHtml(title)}"><meta property="og:description" content="${escHtml(desc)}">
+<meta property="og:type" content="website"><meta property="og:url" content="${canonical}">
+<link rel="icon" href="/icon.svg">
+<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, "\\u003c")}</script>
+<style>body{font-family:Tahoma,Arial,sans-serif;background:#f4f8f7;color:#12312e;margin:0}.wrap{max-width:760px;margin:auto;padding:28px 18px}.card{background:#fff;border:1px solid #dce9e5;border-radius:18px;padding:24px;box-shadow:0 10px 30px rgba(14,124,107,.1)}h1{color:#0a5f52;margin:0 0 4px}.meta{color:#6b7f7a;line-height:1.9}li{line-height:2}.cta{display:inline-block;background:#0e7c6b;color:#fff;font-weight:bold;padding:13px 26px;border-radius:12px;text-decoration:none;margin-top:14px}</style>
+</head><body><div class="wrap"><div class="card">
+<div class="meta">💊 طبيبي عدن — TABIBI ADEN</div>
+<h1>${escHtml(ph.name)}</h1>
+<div><b>صيدلية</b> ${ph.is24h ? "• 🌙 مفتوحة 24 ساعة" : ""} • ${ph.reviews_count ? `★ ${escHtml(ph.rating)} (${escHtml(ph.reviews_count)} تقييم)` : ""}</div>
+<div class="meta">📍 ${escHtml(ph.address || ph.area)}<br>🕘 ساعات العمل: ${escHtml(ph.hours || "—")}<br>${ph.delivery ? `🛵 توصيل منزلي — الرسوم ${Number(ph.deliveryFee || 0).toLocaleString("en-US")} ر.ي<br>` : ""}${ph.phone ? `📞 <a dir="ltr" href="tel:+967${escHtml(ph.phone)}">+967${escHtml(ph.phone)}</a>` : ""}</div>
+${meds ? `<h2>أدوية متوفرة الآن (أمثلة)</h2><ul>${meds}</ul>` : ""}
+<a class="cta" href="/?pharmacy=${ph.id}">اطلب دواءك الآن ←</a>
+</div></div></body></html>`;
+  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache" });
+  res.end(html);
+}
+
+function serveActionPage(req, res, token) {
+  const safeToken = token.replace(/[^A-Za-z0-9._-]/g, "");
+  const html = `<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>إلغاء بنقرة — طبيبي عدن</title><meta name="robots" content="noindex">
+<link rel="icon" href="/icon.svg">
+<style>body{font-family:Tahoma,Arial,sans-serif;background:#f4f8f7;color:#12312e;margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center}.card{background:#fff;border:1px solid #dce9e5;border-radius:18px;padding:28px;max-width:480px;width:92%;text-align:center;box-shadow:0 10px 30px rgba(14,124,107,.12)}button,.btn{display:inline-block;background:#c0392b;color:#fff;border:0;font-weight:bold;padding:13px 26px;border-radius:12px;cursor:pointer;text-decoration:none;margin:6px;font-size:16px}.btn{background:#eef4f2;color:#0a5f52;border:1px solid #dce9e5}#msg{line-height:1.9;color:#6b7f7a}</style>
+</head><body><div class="card">
+<h2>✚ طبيبي عدن</h2>
+<div id="sum">جارٍ التحقق من الرابط…</div>
+<div id="msg"></div>
+<button id="cancelBtn" onclick="doCancel()" hidden>تأكيد الإلغاء</button>
+<a class="btn" href="/">فتح التطبيق</a>
+</div>
+<script>
+const TOKEN = ${JSON.stringify(safeToken)};
+fetch("/api/action/" + encodeURIComponent(TOKEN)).then(r=>r.json().then(d=>({ok:r.ok,d}))).then(({ok,d})=>{
+  if(!ok){ document.getElementById("sum").innerHTML = "<b>الرابط غير صالح أو منتهٍ</b><br>افتح التطبيق وسجّل الدخول لإدارة حجزك."; return; }
+  const closed = ["cancelled","completed","delivered"].includes(d.status);
+  document.getElementById("sum").innerHTML = "<b>" + (d.title||"طلبك") + " " + (d.ref||"") + "</b><br>" + (d.detail||"") + "<br>الحالة الحالية: " + (d.status||"");
+  if(!closed) document.getElementById("cancelBtn").hidden = false;
+  else document.getElementById("msg").textContent = "هذا الطلب مغلق نهائياً ولا يمكن إلغاؤه من هنا.";
+}).catch(()=>{ document.getElementById("sum").textContent = "تعذر التحقق من الرابط — افتح التطبيق مباشرة."; });
+function doCancel(){
+  const btn=document.getElementById("cancelBtn"); btn.disabled=true; btn.textContent="جارٍ الإلغاء…";
+  fetch("/api/action/" + encodeURIComponent(TOKEN) + "/cancel", {method:"POST", headers:{"Content-Type":"application/json"}, body:"{}"})
+    .then(r=>r.json().then(d=>({ok:r.ok,d})))
+    .then(({ok,d})=>{
+      document.getElementById("msg").textContent = ok ? "تم الإلغاء بنجاح ✓ — سيصل تأكيد الإلغاء برسالة." : ("تعذر الإلغاء: " + (d.error||"حدث خطأ"));
+      btn.hidden = true;
+    }).catch(()=>{ document.getElementById("msg").textContent = "تعذر الاتصال — حاول مجدداً من التطبيق."; btn.disabled=false; });
+}
+</script>
+</body></html>`;
+  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+  res.end(html);
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://x");
@@ -1389,6 +1647,12 @@ const server = http.createServer(async (req, res) => {
     }
     const docRoute = pathname.match(/^\/doctor\/(\d+)\/?$/);
     if (docRoute) return serveDoctorPage(req, res, parseInt(docRoute[1], 10));
+    const labRoute = pathname.match(/^\/lab\/(\d+)\/?$/);
+    if (labRoute) return serveLabPage(req, res, parseInt(labRoute[1], 10));
+    const pharmRoute = pathname.match(/^\/pharmacy\/(\d+)\/?$/);
+    if (pharmRoute) return servePharmacyPage(req, res, parseInt(pharmRoute[1], 10));
+    const actionRoute = pathname.match(/^\/action\/([A-Za-z0-9._-]+)\/?$/);
+    if (actionRoute) return serveActionPage(req, res, actionRoute[1]);
     if (pathname === "/" || pathname === "/index.html") {
       fs.readFile(path.join(ROOT, "index.html"), (err, data) => {
         if (err) { res.writeHead(500); return res.end("500"); }
@@ -1432,6 +1696,8 @@ const server = http.createServer(async (req, res) => {
       const today = todayISO(0);
       const urls = [`<url><loc>${base}/</loc><lastmod>${today}</lastmod></url>`];
       for (const d of store.listDoctors()) urls.push(`<url><loc>${base}/doctor/${d.id}</loc><lastmod>${today}</lastmod></url>`);
+      for (const l of store.listLabs()) urls.push(`<url><loc>${base}/lab/${l.id}</loc><lastmod>${today}</lastmod></url>`);
+      for (const p of store.listPharmacies()) urls.push(`<url><loc>${base}/pharmacy/${p.id}</loc><lastmod>${today}</lastmod></url>`);
       res.writeHead(200, { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": "public, max-age=3600" });
       return res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join("\n")}\n</urlset>\n`);
     }
