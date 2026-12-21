@@ -94,6 +94,38 @@ function validateInsurance(input) {
   if (!out.every((x) => INSURANCE_TYPES.includes(x))) return { error: "أنواع التأمين المدعومة: خاص، حكومي" };
   return { insurance: out };
 }
+function validateTests(input) {
+  if (input === undefined || input === null) return { tests: null };
+  if (!Array.isArray(input) || !input.length || input.length > 20) return { error: "قائمة الفحوصات يجب أن تحتوي من فحص واحد إلى 20 فحصاً" };
+  const out = [];
+  for (const x of input) {
+    const name = cleanStr(x && x.name, 80);
+    const price = parseInt(x && x.price, 10);
+    if (!name || !(price >= 0)) return { error: "كل فحص يحتاج اسماً وسعراً صحيحاً (ر.ي)" };
+    out.push({ name, price, fasting: !!(x && x.fasting) });
+  }
+  return { tests: out };
+}
+const LAB_STATUSES = ["pending", "confirmed", "completed", "cancelled"];
+const PHARM_STATUSES = ["pending", "confirmed", "preparing", "delivered", "cancelled"];
+function enrichLabOrder(o) {
+  if (!o) return null;
+  const n = store.getLab(o.lab_id);
+  return { ...normalizeLabOrderForApi(o), labName: n ? n.name : "", labPhone: n ? n.phone : "", labWhatsapp: n ? n.whatsapp : "" };
+}
+function normalizeLabOrderForApi(o) {
+  if (!o) return o;
+  const c = { ...o };
+  try { c.tests = typeof o.tests === "string" ? JSON.parse(o.tests || "[]") : (o.tests || []); } catch { c.tests = []; }
+  c.homeCollection = !!o.home_collection;
+  return c;
+}
+function enrichPharmacyOrder(o) {
+  if (!o) return null;
+  const { prescription_key, ...rest } = o;
+  const n = store.getPharmacy(o.pharmacy_id);
+  return { ...rest, hasPrescription: !!prescription_key, pharmacyName: n ? n.name : "", pharmacyPhone: n ? n.phone : "", deliveryFee: n ? n.deliveryFee || 0 : 0 };
+}
 function availability(doctor, wantDays = 7) {
   const out = [];
   const holidays = new Set(doctor.holidays || []);
@@ -260,21 +292,25 @@ async function api(req, res, seg) {
       if (otp.attempts >= 5) return fail(req, res, 429, "محاولات كثيرة، اطلب رمزاً جديداً");
       if (sha256(phone + ":" + code) !== otp.code_hash) { store.bumpOtpAttempts(phone); return fail(req, res, 401, "الرمز غير صحيح"); }
       store.deleteOtp(phone);
-      // Resolve role: env admins > doctors (by clinic phone) > patients.
-      let role = "patient", doctorId = null;
+      // Resolve role: env admins > doctors > labs > pharmacies > patients (by registered phone).
+      let role = "patient", doctorId = null, labId = null, pharmacyId = null;
       const doc = store.getDoctorByPhone(phone);
+      const lab = store.getLabByPhone(phone);
+      const pharm = store.getPharmacyByPhone(phone);
       if (ADMIN_PHONES.has(phone)) role = "admin";
       else if (doc) { role = "doctor"; doctorId = doc.id; }
+      else if (lab) { role = "lab"; labId = lab.id; }
+      else if (pharm) { role = "pharmacy"; pharmacyId = pharm.id; }
       let u = store.getUserByPhone(phone);
-      if (!u) u = store.createUser({ phone, name: cleanStr(body.name, 80), role, doctorId });
-      else if (u.role !== role || (u.doctor_id || null) !== doctorId) {
-        store.db.prepare("UPDATE users SET role=?, doctor_id=? WHERE id=?").run(role, doctorId, u.id);
+      if (!u) u = store.createUser({ phone, name: cleanStr(body.name, 80), role, doctorId, labId, pharmacyId });
+      else if (u.role !== role || (u.doctor_id || null) !== doctorId || (u.lab_id || null) !== labId || (u.pharmacy_id || null) !== pharmacyId) {
+        store.db.prepare("UPDATE users SET role=?, doctor_id=?, lab_id=?, pharmacy_id=? WHERE id=?").run(role, doctorId, labId, pharmacyId, u.id);
         u = store.getUserById(u.id);
       }
       const tok = newToken();
       store.createSession(sha256(tok), u.id, new Date(Date.now() + SESSION_DAYS * 86400000).toISOString());
       res.setHeader("Set-Cookie", `tabibi_session=${tok}; HttpOnly; Path=/; Max-Age=${SESSION_DAYS * 86400}; SameSite=Lax${IS_PROD ? "; Secure" : ""}`);
-      return sendJson(req, res, 200, { ok: true, user: { id: u.id, phone: u.phone, name: u.name, role: u.role, doctorId: u.doctor_id } });
+      return sendJson(req, res, 200, { ok: true, user: { id: u.id, phone: u.phone, name: u.name, role: u.role, doctorId: u.doctor_id, labId: u.lab_id || null, pharmacyId: u.pharmacy_id || null } });
     }
     if (seg[2] === "logout" && method === "POST") {
       const tok = cookies(req).tabibi_session;
@@ -285,11 +321,19 @@ async function api(req, res, seg) {
   }
   if (seg[1] === "me" && seg.length === 2 && method === "GET") {
     if (!user) return fail(req, res, 401, "غير مسجل الدخول");
-    return sendJson(req, res, 200, { ok: true, user: { id: user.id, phone: user.phone, name: user.name, role: user.role, doctorId: user.doctor_id } });
+    return sendJson(req, res, 200, { ok: true, user: { id: user.id, phone: user.phone, name: user.name, role: user.role, doctorId: user.doctor_id, labId: user.lab_id || null, pharmacyId: user.pharmacy_id || null } });
   }
   if (seg[1] === "me" && seg[2] === "appointments" && method === "GET") {
     if (!user) return fail(req, res, 401, "سجل الدخول برقم جوالك لعرض حجوزاتك");
     return sendJson(req, res, 200, { ok: true, appointments: store.listAppointmentsByPhone(user.phone).map(enrichAppointment) });
+  }
+  if (seg[1] === "me" && seg[2] === "lab-orders" && method === "GET") {
+    if (!user) return fail(req, res, 401, "سجل الدخول برقم جوالك لعرض طلباتك");
+    return sendJson(req, res, 200, { ok: true, orders: store.listLabOrdersByPhone(user.phone).map(enrichLabOrder) });
+  }
+  if (seg[1] === "me" && seg[2] === "pharmacy-orders" && method === "GET") {
+    if (!user) return fail(req, res, 401, "سجل الدخول برقم جوالك لعرض طلباتك");
+    return sendJson(req, res, 200, { ok: true, orders: store.listPharmacyOrdersByPhone(user.phone).map(enrichPharmacyOrder) });
   }
 
   // -------------------------------------------------------------- doctors
@@ -675,6 +719,186 @@ async function api(req, res, seg) {
     if (!roles.includes(user.role)) { fail(req, res, 403, msg || "غير مصرّح"); return false; }
     return true;
   };
+  // ------------------------------------------------- Phase D: labs + pharmacies
+  if (seg[1] === "labs" && seg.length === 2 && method === "GET") {
+    let list = store.listLabs();
+    if (q.get("area")) list = list.filter((l) => l.area === q.get("area"));
+    if (q.get("q")) { const needle = q.get("q").trim(); list = list.filter((l) => l.name.includes(needle) || l.area.includes(needle)); }
+    if (q.get("homeCollection") === "1") list = list.filter((l) => l.homeCollection);
+    if (q.has("limit")) {
+      const limit = Math.min(100, Math.max(1, parseInt(q.get("limit"), 10) || 20));
+      const offset = Math.max(0, parseInt(q.get("offset") || "0", 10) || 0);
+      const total = list.length; list = list.slice(offset, offset + limit);
+      return sendJson(req, res, 200, { ok: true, count: list.length, total, labs: list });
+    }
+    return sendJson(req, res, 200, { ok: true, count: list.length, total: list.length, labs: list });
+  }
+  if (seg[1] === "labs" && seg[2] && method === "GET") {
+    const lab = store.getLab(parseInt(seg[2], 10));
+    if (!lab || !lab.active) return fail(req, res, 404, "المختبر غير موجود");
+    return sendJson(req, res, 200, { ok: true, lab });
+  }
+  if (seg[1] === "lab-orders" && seg.length === 2 && method === "POST") {
+    if (rateLimited("laborder:" + ipOf(req), 10, 60 * 1000)) return fail(req, res, 429, "طلبات كثيرة، انتظر قليلاً");
+    const lab = store.getLab(parseInt(body.labId, 10));
+    if (!lab || !lab.active) return fail(req, res, 404, "المختبر غير موجود");
+    const patientName = cleanStr(body.patientName, 80);
+    const phone = normalizePhone(body.phone || (user ? user.phone : ""));
+    if (patientName.length < 2) return fail(req, res, 400, "أدخل اسم المريض");
+    if (!phone) return fail(req, res, 400, "رقم جوال يمني غير صحيح");
+    const date = cleanStr(body.date, 10);
+    if (!daysAhead(date, MAX_BOOKING_DAYS)) return fail(req, res, 400, `التاريخ يجب أن يكون خلال ${MAX_BOOKING_DAYS} يوماً قادمة`);
+    const slot = cleanStr(body.slot, 20);
+    if (!slot || !(lab.slots || []).includes(slot)) return fail(req, res, 400, "اختر وقتاً متاحاً من أوقات المختبر");
+    const idxs = Array.isArray(body.testIndexes) ? [...new Set(body.testIndexes.map((n) => parseInt(n, 10)).filter((n) => Number.isInteger(n)))] : [];
+    if (!idxs.length || !idxs.every((i) => i >= 0 && i < (lab.tests || []).length)) return fail(req, res, 400, "اختر فحصاً واحداً على الأقل من قائمة المختبر");
+    const homeCollection = !!body.homeCollection;
+    if (homeCollection && !lab.homeCollection) return fail(req, res, 400, "هذا المختبر لا يوفر سحباً منزلياً");
+    const tests = idxs.map((i) => lab.tests[i]);
+    const total = tests.reduce((s, x) => s + (x.price || 0), 0);
+    const ref = bookingRef().replace("ADN-", "LAB-");
+    let order;
+    try { order = store.createLabOrder({ ref, labId: lab.id, patientName, phone, date, slot, tests, total, homeCollection, notes: cleanStr(body.notes, 500) }); }
+    catch (e) { if (e.code === "SLOT_TAKEN") return fail(req, res, 409, "هذا الوقت محجوز أصلاً في المختبر — اختر وقتاً آخر", "SLOT_TAKEN"); throw e; }
+    if (lab.whatsapp) sendNotification(ref, "lab-order", { channel: "whatsapp", recipient: lab.whatsapp, message: `طلب تحاليل جديد ${ref} من ${patientName} في ${date} ${slot} (المجموع ${total} ر.ي)${homeCollection ? " — سحب منزلي" : ""}. أكّد الطلب من لوحة المختبر.` });
+    return sendJson(req, res, 201, { ok: true, order: enrichLabOrder(order) });
+  }
+  if (seg[1] === "lab" && seg[2] === "orders" && method === "GET") {
+    if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
+    const labId = user.role === "admin" ? parseInt(q.get("labId") || "0", 10) || null : user.lab_id;
+    return sendJson(req, res, 200, { ok: true, orders: store.listLabOrdersByLab(labId).map(enrichLabOrder) });
+  }
+  if (seg[1] === "lab" && seg[2] === "profile" && method === "PATCH") {
+    if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
+    const labId = user.role === "admin" ? parseInt(body.labId || q.get("labId") || "0", 10) : user.lab_id;
+    const lab = labId ? store.getLab(labId) : null;
+    if (!lab) return fail(req, res, 404, "المختبر غير موجود");
+    const fields = {};
+    for (const k of ["phone", "whatsapp"]) if (body[k] !== undefined) { const v = normalizePhone(body[k]); if (body[k] && !v) return fail(req, res, 400, "رقم جوال غير صحيح"); fields[k] = v || ""; }
+    for (const k of ["hours", "address"]) if (body[k] !== undefined) fields[k] = cleanStr(body[k], k === "hours" ? 60 : 200);
+    if (body.homeCollection !== undefined) fields.homeCollection = !!body.homeCollection;
+    if (body.tests !== undefined) { const v = validateTests(body.tests); if (v.error) return fail(req, res, 400, v.error); fields.tests = v.tests || []; }
+    return sendJson(req, res, 200, { ok: true, lab: store.updateLabProfile(lab.id, fields) });
+  }
+  if (seg[1] === "lab-orders" && seg[2] && seg[3] === "status" && method === "PATCH") {
+    const order = store.getLabOrderByRef(cleanStr(seg[2], 20).toUpperCase());
+    if (!order) return fail(req, res, 404, "طلب التحاليل غير موجود");
+    const status = cleanStr(body.status, 20);
+    if (!LAB_STATUSES.includes(status)) return fail(req, res, 400, "حالة غير صالحة");
+    const isLab = user && ((user.role === "lab" && user.lab_id === order.lab_id) || user.role === "admin");
+    const isOwner = (user && user.phone === order.phone) || normalizePhone(body.phone || "") === order.phone;
+    if (!isLab && !isOwner) return fail(req, res, 403, "غير مصرّح بتعديل هذا الطلب");
+    if (["completed", "cancelled"].includes(order.status)) return fail(req, res, 409, "الطلب مغلق نهائياً");
+    if (!isLab && status !== "cancelled") return fail(req, res, 403, "يمكنك إلغاء طلبك فقط؛ التأكيد والإتمام من المختبر");
+    if (status === "completed" && !isLab) return fail(req, res, 403, "الإتمام من المختبر فقط");
+    store.setLabOrderStatus(order.ref, status);
+    const lab = store.getLab(order.lab_id);
+    if (isLab) sendNotification(order.ref, "lab-status", { channel: "sms", recipient: order.phone, message: `تحديث طلب التحاليل ${order.ref} لدى ${lab ? lab.name : "المختبر"}: ${status === "confirmed" ? "تم التأكيد — بانتظارك في الموعد" : status === "completed" ? "اكتمل السحب/التحليل — النتائج تصل عبر المختبر" : "أُلغي الطلب"}.` });
+    return sendJson(req, res, 200, { ok: true, order: enrichLabOrder(store.getLabOrderByRef(order.ref)) });
+  }
+
+  if (seg[1] === "pharmacies" && seg.length === 2 && method === "GET") {
+    let list = store.listPharmacies();
+    if (q.get("area")) list = list.filter((p) => p.area === q.get("area"));
+    if (q.get("q")) { const needle = q.get("q").trim(); list = list.filter((p) => p.name.includes(needle) || p.area.includes(needle)); }
+    if (q.get("delivery") === "1") list = list.filter((p) => p.delivery);
+    if (q.get("open24") === "1") list = list.filter((p) => p.is24h);
+    return sendJson(req, res, 200, { ok: true, count: list.length, total: list.length, pharmacies: list });
+  }
+  if (seg[1] === "pharmacies" && seg[2] && method === "GET") {
+    const pharm = store.getPharmacy(parseInt(seg[2], 10));
+    if (!pharm || !pharm.active) return fail(req, res, 404, "الصيدلية غير موجودة");
+    return sendJson(req, res, 200, { ok: true, pharmacy: pharm });
+  }
+  if (seg[1] === "pharmacy-orders" && seg.length === 2 && method === "POST") {
+    if (rateLimited("pharmorder:" + ipOf(req), 10, 60 * 1000)) return fail(req, res, 429, "طلبات كثيرة، انتظر قليلاً");
+    const pharm = store.getPharmacy(parseInt(body.pharmacyId, 10));
+    if (!pharm || !pharm.active) return fail(req, res, 404, "الصيدلية غير موجودة");
+    const patientName = cleanStr(body.patientName, 80);
+    const phone = normalizePhone(body.phone || (user ? user.phone : ""));
+    if (patientName.length < 2) return fail(req, res, 400, "أدخل اسم المريض");
+    if (!phone) return fail(req, res, 400, "رقم جوال يمني غير صحيح");
+    const meds = cleanStr(body.meds, 2000);
+    if (meds.length < 2) return fail(req, res, 400, "اكتب أسماء الأدوية المطلوبة (مع الجرعة والكمية إن عرفتها)");
+    const deliveryMethod = cleanStr(body.method || body.deliveryMethod, 20) || "pickup";
+    if (!["pickup", "delivery"].includes(deliveryMethod)) return fail(req, res, 400, "طريقة الاستلام غير صالحة");
+    const address = cleanStr(body.address, 300);
+    if (deliveryMethod === "delivery") {
+      if (!pharm.delivery) return fail(req, res, 400, "هذه الصيدلية لا توفر توصيلاً منزلياً — اختر الاستلام من الفرع");
+      if (address.length < 5) return fail(req, res, 400, "أدخل عنوان التوصيل بالتفصيل");
+    }
+    let prescriptionKey = "", prescriptionName = "", prescriptionMime = "";
+    if (body.dataBase64) {
+      const mimeOk = { "application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg" };
+      const ext = mimeOk[body.mime];
+      if (!ext) return fail(req, res, 400, "صيغة الوصفة المسموحة: PDF أو PNG أو JPG");
+      let buf;
+      try { buf = Buffer.from(String(body.dataBase64), "base64"); } catch { return fail(req, res, 400, "بيانات ملف الوصفة غير صالحة"); }
+      if (!buf.length || buf.length > 2 * 1024 * 1024) return fail(req, res, 400, "حجم ملف الوصفة يجب أن يكون بين 1 بايت و2 ميجابايت");
+      const magicOk = ext === "pdf" ? buf.subarray(0, 4).toString() === "%PDF" : ext === "png" ? buf.subarray(0, 4).toString("hex") === "89504e47" : buf.subarray(0, 3).toString("hex") === "ffd8ff";
+      if (!magicOk) return fail(req, res, 400, "محتوى ملف الوصفة لا يطابق صيغته");
+      prescriptionKey = crypto.randomUUID() + "." + ext;
+      prescriptionName = cleanStr(body.fileName, 100) || prescriptionKey;
+      prescriptionMime = body.mime;
+      const dir = path.join(__dirname, "data", "uploads");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, prescriptionKey), buf);
+    }
+    const ref = bookingRef().replace("ADN-", "PHR-");
+    const order = store.createPharmacyOrder({ ref, pharmacyId: pharm.id, patientName, phone, meds, notes: cleanStr(body.notes, 500), deliveryMethod, address: deliveryMethod === "delivery" ? address : "", prescriptionKey, prescriptionName, prescriptionMime });
+    if (pharm.whatsapp) sendNotification(ref, "pharmacy-order", { channel: "whatsapp", recipient: pharm.whatsapp, message: `طلب دواء جديد ${ref} من ${patientName} (${deliveryMethod === "delivery" ? "توصيل منزلي" : "استلام من الفرع"})${body.dataBase64 ? " مع وصفة مرفقة" : ""}. راجعه وأدخل السعر من لوحة الصيدلية.` });
+    return sendJson(req, res, 201, { ok: true, order: enrichPharmacyOrder(order) });
+  }
+  if (seg[1] === "pharmacy" && seg[2] === "orders" && method === "GET") {
+    if (!needRole(["pharmacy", "admin"], "هذه اللوحة للصيدليات والإدارة")) return;
+    const pharmacyId = user.role === "admin" ? parseInt(q.get("pharmacyId") || "0", 10) || null : user.pharmacy_id;
+    return sendJson(req, res, 200, { ok: true, orders: store.listPharmacyOrdersByPharmacy(pharmacyId).map(enrichPharmacyOrder) });
+  }
+  if (seg[1] === "pharmacy" && seg[2] === "profile" && method === "PATCH") {
+    if (!needRole(["pharmacy", "admin"], "هذه اللوحة للصيدليات والإدارة")) return;
+    const pharmacyId = user.role === "admin" ? parseInt(body.pharmacyId || q.get("pharmacyId") || "0", 10) : user.pharmacy_id;
+    const pharm = pharmacyId ? store.getPharmacy(pharmacyId) : null;
+    if (!pharm) return fail(req, res, 404, "الصيدلية غير موجودة");
+    const fields = {};
+    for (const k of ["phone", "whatsapp"]) if (body[k] !== undefined) { const v = normalizePhone(body[k]); if (body[k] && !v) return fail(req, res, 400, "رقم جوال غير صحيح"); fields[k] = v || ""; }
+    for (const k of ["hours", "address"]) if (body[k] !== undefined) fields[k] = cleanStr(body[k], k === "hours" ? 60 : 200);
+    if (body.delivery !== undefined) fields.delivery = !!body.delivery;
+    if (body.deliveryFee !== undefined) { const f = parseInt(body.deliveryFee, 10); if (!(f >= 0)) return fail(req, res, 400, "رسوم التوصيل غير صحيحة"); fields.deliveryFee = f; }
+    if (body.services !== undefined) fields.services = Array.isArray(body.services) ? body.services.map((s) => cleanStr(s, 60)).filter(Boolean).slice(0, 12) : [];
+    return sendJson(req, res, 200, { ok: true, pharmacy: store.updatePharmacyProfile(pharm.id, fields) });
+  }
+  if (seg[1] === "pharmacy-orders" && seg[2] && seg[3] === "prescription" && method === "GET") {
+    const order = store.getPharmacyOrderByRef(cleanStr(seg[2], 20).toUpperCase());
+    if (!order) return fail(req, res, 404, "الطلب غير موجود");
+    const ok = (user && user.phone === order.phone) || normalizePhone(q.get("phone") || "") === order.phone || (user && ((user.role === "pharmacy" && user.pharmacy_id === order.pharmacy_id) || user.role === "admin"));
+    if (!ok) return fail(req, res, 403, "غير مصرّح بعرض وصفة هذا الطلب");
+    if (!order.prescription_key) return fail(req, res, 404, "لا توجد وصفة مرفقة");
+    const filePath = path.join(__dirname, "data", "uploads", path.basename(order.prescription_key));
+    if (!fs.existsSync(filePath)) return fail(req, res, 404, "ملف الوصفة غير موجود");
+    res.writeHead(200, { "Content-Type": order.prescription_mime || "application/octet-stream", "Content-Length": fs.statSync(filePath).size, "X-Content-Type-Options": "nosniff", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(order.prescription_name || "prescription")}` });
+    return fs.createReadStream(filePath).pipe(res);
+  }
+  if (seg[1] === "pharmacy-orders" && seg[2] && seg[3] === "status" && method === "PATCH") {
+    const order = store.getPharmacyOrderByRef(cleanStr(seg[2], 20).toUpperCase());
+    if (!order) return fail(req, res, 404, "طلب الدواء غير موجود");
+    const status = cleanStr(body.status, 20);
+    if (!PHARM_STATUSES.includes(status)) return fail(req, res, 400, "حالة غير صالحة");
+    const isPharm = user && ((user.role === "pharmacy" && user.pharmacy_id === order.pharmacy_id) || user.role === "admin");
+    const isOwner = (user && user.phone === order.phone) || normalizePhone(body.phone || "") === order.phone;
+    if (!isPharm && !isOwner) return fail(req, res, 403, "غير مصرّح بتعديل هذا الطلب");
+    if (["delivered", "cancelled"].includes(order.status)) return fail(req, res, 409, "الطلب مغلق نهائياً");
+    if (!isPharm && status !== "cancelled") return fail(req, res, 403, "يمكنك إلغاء طلبك فقط؛ بقية الحالات من الصيدلية");
+    let quotePrice;
+    if (status === "confirmed" && isPharm) {
+      quotePrice = parseInt(body.quotePrice, 10);
+      if (!(quotePrice >= 0)) return fail(req, res, 400, "أدخل السعر الإجمالي (ر.ي) لتأكيد الطلب");
+    }
+    store.setPharmacyOrderStatus(order.ref, status, quotePrice);
+    const pharm = store.getPharmacy(order.pharmacy_id);
+    if (isPharm) sendNotification(order.ref, "pharmacy-status", { channel: "sms", recipient: order.phone, message: `تحديث طلب الدواء ${order.ref} لدى ${pharm ? pharm.name : "الصيدلية"}: ${status === "confirmed" ? `تم التأكيد — الإجمالي ${quotePrice} ر.ي` : status === "preparing" ? "جارٍ تجهيز طلبك" : status === "delivered" ? "تم تسليم طلبك بنجاح" : "أُلغي الطلب"}.` });
+    return sendJson(req, res, 200, { ok: true, order: enrichPharmacyOrder(store.getPharmacyOrderByRef(order.ref)) });
+  }
+
   if (seg[1] === "doctor" && seg[2] === "appointments" && method === "GET") {
     if (!needRole(["doctor", "admin"])) return;
     const doctorId = user.role === "admin" ? parseInt(q.get("doctorId") || "0", 10) || null : user.doctor_id;
@@ -749,6 +973,52 @@ async function api(req, res, seg) {
     }
     if (seg[2] === "metrics" && method === "GET") {
       return sendJson(req, res, 200, { ok: true, metrics: store.metrics(parseInt(q.get("days") || "7", 10)) });
+    }
+    if (seg[2] === "lab-orders" && method === "GET") {
+      return sendJson(req, res, 200, { ok: true, orders: store.listLabOrdersByLab(null).map(enrichLabOrder) });
+    }
+    if (seg[2] === "pharmacy-orders" && method === "GET") {
+      return sendJson(req, res, 200, { ok: true, orders: store.listPharmacyOrdersByPharmacy(null).map(enrichPharmacyOrder) });
+    }
+    if (seg[2] === "labs" && method === "POST") {
+      const phone = normalizePhone(body.phone || "");
+      if (!isNonEmptyStr(body.name, 2, 120) || !isNonEmptyStr(body.area, 1, 60)) return fail(req, res, 400, "اسم المختبر والمديرية مطلوبان");
+      const tc = validateTests(body.tests);
+      if (tc.error) return fail(req, res, 400, tc.error);
+      const slotOk2 = (s) => { const m = String(s).match(/^(\d{1,2}):(\d{2})\s*(ص|م)$/); return m && +m[1] >= 1 && +m[1] <= 12 && +m[2] <= 59; };
+      let slots = Array.isArray(body.slots) ? [...new Set(body.slots.map((s) => cleanStr(s, 20)).filter(Boolean))] : [];
+      if (!slots.length) slots = ["08:00 ص", "09:00 ص", "10:00 ص", "11:00 ص", "04:00 م", "05:00 م"];
+      if (!slots.every(slotOk2)) return fail(req, res, 400, "صيغة وقت غير صالحة — مثال: 09:00 ص");
+      const lab = store.insertLab({
+        name: cleanStr(body.name, 120), area: cleanStr(body.area, 60), address: cleanStr(body.address, 300),
+        phone: phone || "", whatsapp: phone || "", hours: cleanStr(body.hours, 60),
+        slots, tests: tc.tests || [], homeCollection: !!body.homeCollection,
+      });
+      return sendJson(req, res, 201, { ok: true, lab });
+    }
+    if (seg[2] === "labs" && seg[4] === "active" && method === "PATCH") {
+      const id = Number(seg[3]);
+      if (!store.getLab(id)) return fail(req, res, 404, "المختبر غير موجود");
+      store.setLabActive(id, body.active !== false);
+      return sendJson(req, res, 200, { ok: true, lab: store.getLab(id) });
+    }
+    if (seg[2] === "pharmacies" && method === "POST") {
+      const phone = normalizePhone(body.phone || "");
+      if (!isNonEmptyStr(body.name, 2, 120) || !isNonEmptyStr(body.area, 1, 60)) return fail(req, res, 400, "اسم الصيدلية والمديرية مطلوبان");
+      const fee = parseInt(body.deliveryFee, 10);
+      const pharm = store.insertPharmacy({
+        name: cleanStr(body.name, 120), area: cleanStr(body.area, 60), address: cleanStr(body.address, 300),
+        phone: phone || "", whatsapp: phone || "", hours: cleanStr(body.hours, 60),
+        delivery: !!body.delivery, deliveryFee: fee >= 0 ? fee : 0, is24h: !!body.is24h,
+        services: Array.isArray(body.services) ? body.services.map((s) => cleanStr(s, 60)).filter(Boolean).slice(0, 12) : [],
+      });
+      return sendJson(req, res, 201, { ok: true, pharmacy: pharm });
+    }
+    if (seg[2] === "pharmacies" && seg[4] === "active" && method === "PATCH") {
+      const id = Number(seg[3]);
+      if (!store.getPharmacy(id)) return fail(req, res, 404, "الصيدلية غير موجودة");
+      store.setPharmacyActive(id, body.active !== false);
+      return sendJson(req, res, 200, { ok: true, pharmacy: store.getPharmacy(id) });
     }
     if (seg[2] === "notifications" && method === "GET") {
       const limit = Math.min(200, Math.max(1, parseInt(q.get("limit") || "100", 10) || 100));

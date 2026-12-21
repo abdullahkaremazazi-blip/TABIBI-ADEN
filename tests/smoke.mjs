@@ -26,13 +26,16 @@ async function callRaw(path, rawBody, headers = {}) {
   let json = {}; try { json = JSON.parse(text); } catch {}
   return { status: res.status, json, text, headers: res.headers };
 }
+const sessionCache = new Map(); // reuse OTP sessions per phone (server rate-limits OTP requests)
 async function login(phone) {
+  if (sessionCache.has(phone)) { const s = sessionCache.get(phone); cookie = s.cookie; return s.user; }
   cookie = "";
   const r1 = await call("POST", "/api/auth/request", { phone });
   assert.equal(r1.status, 200, "OTP request failed: " + JSON.stringify(r1.json));
   assert.ok(r1.json.devCode, "devCode missing — run server with NODE_ENV != production for tests");
   const r2 = await call("POST", "/api/auth/verify", { phone, code: r1.json.devCode });
   assert.equal(r2.status, 200, "OTP verify failed: " + JSON.stringify(r2.json));
+  sessionCache.set(phone, { cookie, user: r2.json.user });
   return r2.json.user; // cookie is now set in module state
 }
 async function pickFreeSlot(doctorId) {
@@ -339,5 +342,85 @@ assert.equal(r.status, 400, "invalid slot format must be rejected, got " + r.sta
 r = await call("POST", "/api/admin/doctors", { name: "د. اختبار آلي", spec: "طب أسنان", gender: "f", area: "المعلا", clinic: "عيادة اختبار", phone: "770000123", fee: 9000, slots: ["09:00 ص"], workdays: [0, 1] });
 assert.equal(r.status, 201, JSON.stringify(r.json));
 step("admin login + stats + slot validation + create doctor OK");
+
+
+// 12) Phase D: labs + pharmacies (admin creates, patient orders, role dashboards act)
+{
+  // Admin is still logged in from step 11 — invalid lab tests rejected, then valid creates
+  r = await call("POST", "/api/admin/labs", { name: "مختبر فاشل", area: "المعلا", phone: "770200098", tests: [{ name: "فحص خاطئ", price: -5 }] });
+  assert.equal(r.status, 400, "negative test price must be rejected");
+  r = await call("POST", "/api/admin/labs", { name: "مختبر اختبار آلي", area: "المعلا", phone: "770200099", hours: "8ص – 8م", homeCollection: true, tests: [{ name: "صورة دم كاملة", price: 6000, fasting: false }, { name: "سكر صائم", price: 2500, fasting: true }] });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const newLab = r.json.lab;
+  r = await call("POST", "/api/admin/pharmacies", { name: "صيدلية اختبار آلي", area: "كريتر", phone: "770300099", hours: "8ص – 11م", delivery: true, deliveryFee: 1000 });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const newPharm = r.json.pharmacy;
+  r = await call("GET", "/api/labs");
+  assert.ok(r.json.labs.some((l) => l.id === newLab.id), "new lab must appear in list");
+  r = await call("GET", "/api/pharmacies");
+  assert.ok(r.json.pharmacies.some((p2) => p2.id === newPharm.id), "new pharmacy must appear in list");
+  step("admin created lab + pharmacy, both listed");
+
+  const dSlot = await pickFreeSlot(doctor.id);
+  cookie = "";
+  r = await call("POST", "/api/lab-orders", { labId: newLab.id, patientName: "مريض اختبار", phone: "771234567", date: dSlot.date, slot: newLab.slots[0], testIndexes: [99] });
+  assert.equal(r.status, 400, "invalid test index must be rejected");
+  r = await call("POST", "/api/lab-orders", { labId: newLab.id, patientName: "مريض اختبار", phone: "771234567", date: dSlot.date, slot: newLab.slots[0], testIndexes: [0, 1], homeCollection: true });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.match(r.json.order.ref, /^LAB-\d{8}$/);
+  assert.equal(r.json.order.total, 8500);
+  const labRef = r.json.order.ref;
+  r = await call("POST", "/api/lab-orders", { labId: newLab.id, patientName: "آخر", phone: "779999999", date: dSlot.date, slot: newLab.slots[0], testIndexes: [0] });
+  assert.equal(r.status, 409); assert.equal(r.json.code, "SLOT_TAKEN");
+  step("lab order booked (8500, home collection), slot conflict blocked");
+
+  r = await call("PATCH", `/api/lab-orders/${labRef}/status`, { status: "completed", phone: "771234567" });
+  assert.equal(r.status, 403, "patient must not complete own lab order");
+  const labUser = await login(newLab.phone);
+  assert.equal(labUser.role, "lab"); assert.equal(labUser.labId, newLab.id);
+  r = await call("GET", "/api/lab/orders");
+  assert.ok(r.json.orders.some((o) => o.ref === labRef), "lab dashboard must list the order");
+  r = await call("PATCH", `/api/lab-orders/${labRef}/status`, { status: "confirmed" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", `/api/lab-orders/${labRef}/status`, { status: "completed" });
+  assert.equal(r.status, 200); assert.equal(r.json.order.status, "completed");
+  step("lab role login + dashboard confirm/complete OK");
+
+  await login("771234567");
+  r = await call("GET", "/api/me/lab-orders");
+  assert.ok(r.json.orders.some((o) => o.ref === labRef && o.status === "completed"), "patient must see completed lab order in mine");
+  r = await call("GET", "/api/lab/orders");
+  assert.equal(r.status, 403, "patient must not access lab dashboard");
+  step("patient mine shows lab order; lab dashboard blocked for patient (403)");
+
+  cookie = "";
+  const rxPdf = Buffer.from("%PDF-1.4\n% prescription smoke\n").toString("base64");
+  r = await call("POST", "/api/pharmacy-orders", { pharmacyId: newPharm.id, patientName: "مريض اختبار", phone: "771234567", meds: "بنادول 500mg — علبة", notes: "حبتان كل 8 ساعات", method: "delivery", address: "كريتر — حي الشهيد عمارة 2", fileName: "وصفة.pdf", mime: "application/pdf", dataBase64: rxPdf });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.match(r.json.order.ref, /^PHR-\d{8}$/);
+  assert.equal(r.json.order.hasPrescription, true);
+  assert.ok(!("prescription_key" in r.json.order), "prescription storage key must never leak");
+  const pharmRef = r.json.order.ref;
+  step("pharmacy order with prescription uploaded: " + pharmRef);
+
+  const pharmUser = await login(newPharm.phone);
+  assert.equal(pharmUser.role, "pharmacy"); assert.equal(pharmUser.pharmacyId, newPharm.id);
+  r = await call("GET", "/api/pharmacy/orders");
+  assert.ok(r.json.orders.some((o) => o.ref === pharmRef), "pharmacy dashboard must list the order");
+  r = await call("PATCH", `/api/pharmacy-orders/${pharmRef}/status`, { status: "confirmed" });
+  assert.equal(r.status, 400, "confirming without a price quote must be rejected");
+  r = await call("PATCH", `/api/pharmacy-orders/${pharmRef}/status`, { status: "confirmed", quotePrice: 8500 });
+  assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(r.json.order.quote_price, 8500);
+  r = await call("PATCH", `/api/pharmacy-orders/${pharmRef}/status`, { status: "preparing" });
+  assert.equal(r.status, 200);
+  r = await call("PATCH", `/api/pharmacy-orders/${pharmRef}/status`, { status: "delivered" });
+  assert.equal(r.status, 200); assert.equal(r.json.order.status, "delivered");
+  step("pharmacy role: quote required at confirm, then preparing -> delivered");
+
+  await login("771234567");
+  r = await call("GET", "/api/me/pharmacy-orders");
+  assert.ok(r.json.orders.some((o) => o.ref === pharmRef && o.status === "delivered"), "patient must see delivered pharmacy order in mine");
+  step("patient mine shows delivered pharmacy order");
+}
 
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");
