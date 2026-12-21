@@ -1114,4 +1114,66 @@ step("admin login + stats + slot validation + create doctor OK");
   step("lab schedule: closed weekdays + holidays hide days and reject bookings");
 }
 
+// 20) Phase J2: lab result gating (ready only after upload), cash collection, finance, patient file
+{
+  await login("770000000");
+  r = await call("POST", "/api/admin/labs", { name: "مختبر مرحلة J2", area: "التواهي", phone: "770200057", hours: "8ص – 8م", homeCollection: false, tests: [{ name: "فحص مالية", price: 7000, fasting: false }] });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const labK = r.json.lab;
+  // NB: lab ops below run as admin (cached session, no new OTP) — the routes
+  // accept admin; lab-role paths are covered in §E/§19 and the J2 probe.
+  const avK = (await call("GET", `/api/labs/${labK.id}/availability?days=14`)).json.days;
+  let slotKA = null, slotKB = null;
+  for (const d of avK.slice(1)) { const free = d.slots.filter((s) => s.available); if (free.length >= 2) { slotKA = { date: d.date, slot: free[0].time }; slotKB = { date: d.date, slot: free[1].time }; break; } }
+  assert.ok(slotKA && slotKB);
+  cookie = "";
+  r = await call("POST", "/api/lab-orders", { labId: labK.id, patientName: "مريض مالية", phone: "771234567", date: slotKA.date, slot: slotKA.slot, testIndexes: [0] });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const refK1 = r.json.order.ref;
+  r = await call("PATCH", `/api/lab-orders/${refK1}/pay`, { paid: true });
+  assert.equal(r.status, 403, "patient must not mark own lab order paid");
+  await login("770000000");
+  r = await call("PATCH", `/api/lab-orders/${refK1}/status`, { status: "confirmed" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", `/api/lab-orders/${refK1}/status`, { status: "completed" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.notEqual(r.json.order.sample_status, "ready", "completion alone must not mark sample ready");
+  const pdfK = Buffer.from("%PDF-1.4\n% lab result J2 smoke\n").toString("base64");
+  r = await call("POST", `/api/lab-orders/${refK1}/results`, { fileName: "نتيجة-J2.pdf", mime: "application/pdf", dataBase64: pdfK, note: "طبيعية" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  r = await call("GET", `/api/lab/orders?scope=upcoming&q=771234567&labId=${labK.id}`);
+  const oK1 = r.json.orders.find((o) => o.ref === refK1);
+  assert.ok(oK1 && oK1.sample_status === "ready", "result upload must mark sample ready");
+  step("lab result: sample ready only after report upload, not at completion");
+
+  r = await call("PATCH", `/api/lab-orders/${refK1}/pay`, { paid: true });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.order.paid_at, "paid_at must be set after collection");
+  cookie = "";
+  r = await call("POST", "/api/lab-orders", { labId: labK.id, patientName: "مريض مالية", phone: "771234567", date: slotKB.date, slot: slotKB.slot, testIndexes: [0] });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const refK2 = r.json.order.ref;
+  await login("770000000");
+  r = await call("PATCH", `/api/lab-orders/${refK2}/status`, { status: "confirmed" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", `/api/lab-orders/${refK2}/status`, { status: "completed" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("GET", `/api/lab/finance?from=${slotKA.date}&to=${slotKA.date}&labId=${labK.id}`);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.finance.billed, 14000);
+  assert.equal(r.json.finance.collected, 7000);
+  assert.equal(r.json.finance.outstanding, 7000);
+  assert.equal(r.json.finance.completedCount, 2);
+  step("lab finance: billed/collected/outstanding correct, collection gated to lab");
+  r = await call("GET", `/api/lab/patient?phone=771234567&labId=${labK.id}`);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.patient.totals.orders, 2);
+  assert.equal(r.json.patient.totals.collected, 7000);
+  assert.equal(r.json.patient.totals.outstanding, 7000);
+  r = await call("GET", `/api/lab/summary?labId=${labK.id}`);
+  assert.equal(r.json.summary.unpaid, 1);
+  assert.equal(r.json.summary.unpaidAmount, 7000);
+  step("lab patient file + summary unpaid OK");
+}
+
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

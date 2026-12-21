@@ -1219,6 +1219,26 @@ async function api(req, res, seg) {
     if (!labId) return fail(req, res, 400, "labId مطلوب");
     return sendJson(req, res, 200, { ok: true, summary: store.labSummary(labId) });
   }
+
+  if (seg[1] === "lab" && seg[2] === "finance" && method === "GET") {
+    if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
+    const labId = user.role === "admin" ? parseInt(q.get("labId") || "0", 10) || null : user.lab_id;
+    if (!labId) return fail(req, res, 400, "labId مطلوب");
+    let from = cleanStr(q.get("from") || "", 12), to = cleanStr(q.get("to") || "", 12);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) from = todayISO(-29);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(to)) to = todayISO(0);
+    if (from > to) { const tmp = from; from = to; to = tmp; }
+    const fin = store.labFinance(labId, from, to);
+    return sendJson(req, res, 200, { ok: true, finance: { from: fin.from, to: fin.to, billed: fin.billed, collected: fin.collected, outstanding: fin.outstanding, completedCount: fin.completedCount, paidCount: fin.paidCount, byStatus: fin.byStatus, orders: fin.orders.map(enrichLabOrder) } });
+  }
+  if (seg[1] === "lab" && seg[2] === "patient" && method === "GET") {
+    if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
+    const labId = user.role === "admin" ? parseInt(q.get("labId") || "0", 10) || null : user.lab_id;
+    const phone = normalizePhone(q.get("phone") || "");
+    if (!labId || !phone) return fail(req, res, 400, "رقم جوال المريض مطلوب");
+    const pf = store.labPatientOrders(labId, phone);
+    return sendJson(req, res, 200, { ok: true, patient: { phone, orders: pf.orders.map(enrichLabOrder), totals: pf.totals } });
+  }
   if (seg[1] === "lab" && seg[2] === "remind" && seg[3] && method === "POST") {
     if (!needRole(["lab", "admin"], "هذه اللوحة للمختبرات والإدارة")) return;
     const order = store.getLabOrderByRef(cleanStr(seg[3], 20).toUpperCase());
@@ -1284,10 +1304,22 @@ async function api(req, res, seg) {
     const labTransitions = { pending: ["confirmed", "cancelled", "no_show"], confirmed: ["completed", "cancelled", "no_show"] };
     if (!(labTransitions[order.status] || []).includes(status)) return fail(req, res, 409, `لا يمكن نقل الطلب من «${order.status}» إلى «${status}»`);
     store.setLabOrderStatus(order.ref, status);
-    if (status === "completed" && !order.sample_status) store.setLabSampleStatus(order.ref, "ready");
+    if (status === "completed" && order.sample_status === "received") store.setLabSampleStatus(order.ref, "in_analysis");
     audit(user, "laborder.status", "lab_order", order.ref, `${order.status} -> ${status}`);
     const lab = store.getLab(order.lab_id);
     if (isLab) sendNotification(order.ref, "lab-status", { channel: "sms", recipient: order.phone, message: `تحديث طلب التحاليل ${order.ref} لدى ${lab ? lab.name : "المختبر"}: ${status === "confirmed" ? "تم التأكيد — بانتظارك في الموعد" : status === "completed" ? "اكتمل السحب/التحليل — النتائج تصل عبر المختبر" : status === "no_show" ? "تم إغلاق الطلب لعدم الحضور — يمكنك الحجز مجدداً متى أردت" : "أُلغي الطلب"}.` });
+    return sendJson(req, res, 200, { ok: true, order: enrichLabOrder(store.getLabOrderByRef(order.ref)) });
+  }
+
+  if (seg[1] === "lab-orders" && seg[2] && seg[3] === "pay" && method === "PATCH") {
+    const order = store.getLabOrderByRef(cleanStr(seg[2], 20).toUpperCase());
+    if (!order) return fail(req, res, 404, "طلب التحاليل غير موجود");
+    const isLab = user && ((user.role === "lab" && user.lab_id === order.lab_id) || user.role === "admin");
+    if (!isLab) return fail(req, res, 403, "تأكيد التحصيل من المختبر صاحب الطلب فقط");
+    if (order.status === "cancelled") return fail(req, res, 409, "لا يمكن تحصيل طلب ملغي");
+    const paid = body.paid !== false;
+    store.markLabPaid(order.ref, paid);
+    audit(user, paid ? "laborder.collect" : "laborder.uncollect", "lab_order", order.ref, `${order.total}`);
     return sendJson(req, res, 200, { ok: true, order: enrichLabOrder(store.getLabOrderByRef(order.ref)) });
   }
 
@@ -2105,7 +2137,7 @@ const MANIFEST = {
   ],
 };
 const SW_JS = `
-const CACHE = "tabibi-v5";
+const CACHE = "tabibi-v6";
 const SHELL = ["/", "/icon.svg", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

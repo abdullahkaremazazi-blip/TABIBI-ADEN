@@ -1160,9 +1160,10 @@ function labRowFn(o) {
   if (o.status === "pending" || o.status === "confirmed") {
     acts += `<button type="button" class="btn btn-sm btn-sec" onclick="labRemind('${esc(o.ref)}')">🔔 تذكير فوري</button><button type="button" class="btn btn-sm btn-sec" onclick="dashLabStatus('${esc(o.ref)}','no_show')">لم يحضر</button><button type="button" class="btn btn-sm btn-danger" onclick="dashLabStatus('${esc(o.ref)}','cancelled')">إلغاء</button>`;
   }
+  if (o.status === "completed" && !o.paid) acts += `<button type="button" class="btn btn-sm" onclick="labMarkPaid('${esc(o.ref)}')">💵 تأكيد تحصيل ${fmt(o.total)}</button>`;
   const stCls = o.status === "completed" ? "st-confirmed" : o.status === "cancelled" ? "st-cancelled" : o.status === "no_show" ? "st-no_show" : "st-pending";
-  return `<div class="appt"><div class="row"><b>${esc(o.ref)}</b> <span>${esc(o.patient_name)} (${esc(o.phone)})</span> <span class="status ${stCls}">${LAB_STATUS_AR[o.status] || esc(o.status)}</span></div>
-  <div class="meta">${esc(o.date)} • ${esc(o.slot)} • ${o.homeCollection ? `🏠 سحب منزلي${o.address ? `<br>📍 العنوان: ${esc(o.address)}` : ""}` : "حضور للمختبر"} • المجموع ${fmt(o.total)}${fasting ? ` • <span class="status st-pending">يتطلب صياماً</span>` : ""}<br>الفحوصات: ${esc((o.tests || []).map(x => x.name).join("، "))}${o.sample_status ? `<br>${SAMPLE_AR[o.sample_status] || esc(o.sample_status)}` : ""}${o.notes ? `<br>«${esc(o.notes)}»` : ""}</div>
+  return `<div class="appt"><div class="row"><b>${esc(o.ref)}</b> <button type="button" style="background:none;border:none;padding:0;font:inherit;font-weight:800;color:#0b7a5c;cursor:pointer;text-decoration:underline" onclick="openLabPatient('${esc(o.phone)}')">${esc(o.patient_name)} (${esc(o.phone)})</button> <span class="status ${stCls}">${LAB_STATUS_AR[o.status] || esc(o.status)}</span></div>
+  <div class="meta">${esc(o.date)} • ${esc(o.slot)} • ${o.homeCollection ? `🏠 سحب منزلي${o.address ? `<br>📍 العنوان: ${esc(o.address)}` : ""}` : "حضور للمختبر"} • المجموع ${fmt(o.total)}${o.status === "completed" ? (o.paid ? ` • <span class="status st-confirmed">مدفوع ✓</span>` : ` • <span class="status st-pending">غير محصّل</span>`) : ""}${fasting ? ` • <span class="status st-pending">يتطلب صياماً</span>` : ""}<br>الفحوصات: ${esc((o.tests || []).map(x => x.name).join("، "))}${o.sample_status ? `<br>${SAMPLE_AR[o.sample_status] || esc(o.sample_status)}` : ""}${o.notes ? `<br>«${esc(o.notes)}»` : ""}</div>
   <div class="acts">${acts}</div></div>`;
 }
 async function loadLabOrdersList() {
@@ -1185,7 +1186,7 @@ async function loadLabStats() {
   try {
     const s = (await api("/api/lab/summary")).summary;
     const card = (v, l) => `<div class="stat-card"><b>${v}</b><span>${l}</span></div>`;
-    box.innerHTML = card(s.pending, "بانتظار التأكيد") + card(s.todayTotal, "طلبات اليوم") + card(s.todayHome, "سحب منزلي اليوم") + card(s.inAnalysis, "عينات قيد التحليل") + card(s.awaitingResults, "بانتظار رفع نتيجة");
+    box.innerHTML = card(s.pending, "بانتظار التأكيد") + card(s.todayTotal, "طلبات اليوم") + card(s.todayHome, "سحب منزلي اليوم") + card(s.inAnalysis, "عينات قيد التحليل") + card(s.awaitingResults, "بانتظار رفع نتيجة") + card(s.unpaid || 0, "بانتظار التحصيل");
   } catch (e) { box.innerHTML = ""; }
 }
 async function refreshLabDashboard() { await Promise.all([loadLabOrdersList(), loadLabStats()]); refreshLabBadge(); }
@@ -1209,6 +1210,57 @@ window.copyLabLink = async () => {
 };
 window.addLabHoliday = async () => { const v = $("#labHolDate").value; if (!v) return toast("اختر تاريخ الإجازة أولاً"); try { await patch("/api/lab/holidays", { date: v, action: "add" }); toast("أُضيفت الإجازة — اختفى اليوم من التوفر فوراً"); openDashboard(); } catch (e) { toast(e.message); } };
 window.removeLabHoliday = async date => { try { await patch("/api/lab/holidays", { date, action: "remove" }); toast("أُلغيت إجازة " + date); openDashboard(); } catch (e) { toast(e.message); } };
+
+// ---- Phase J2: lab collection, finance, patient file --------------------------
+window.labMarkPaid = async (ref, paid = true) => {
+  try {
+    await patch("/api/lab-orders/" + encodeURIComponent(ref) + "/pay", { paid });
+    toast(paid ? "تم تأكيد تحصيل الطلب ✓" : "أُلغي تأكيد التحصيل");
+    if ($("#labOrderList")) refreshLabDashboard();
+    if ($("#labFinList") && $("#labFinList").innerHTML.trim()) loadLabFinance();
+  } catch (e) { toast(e.message); }
+};
+window.loadLabFinance = async () => {
+  const fromEl = $("#labFinFrom"), toEl = $("#labFinTo"), cards = $("#labFinCards"), list = $("#labFinList");
+  if (!cards || !list) return;
+  const params = new URLSearchParams({ from: fromEl ? fromEl.value : "", to: toEl ? toEl.value : "" });
+  let data;
+  try { data = await api("/api/lab/finance?" + params.toString()); }
+  catch (e) { list.innerHTML = `<p class="sub">${esc(e.message)}</p>`; return; }
+  const f = data.finance;
+  window._labFin = f;
+  const card = (v, l) => `<div class="stat-card"><b>${v}</b><span>${l}</span></div>`;
+  cards.innerHTML = card(fmt(f.collected), "المحصّل في الفترة") + card(fmt(f.outstanding), "غير محصّل (مستحق)") + card(fmt(f.billed), "إجمالي المنجز") + card(f.completedCount, "طلبات منجزة") + card(f.paidCount, "طلبات محصّلة");
+  list.innerHTML = f.orders.length ? f.orders.map(o => {
+    const paidB = o.status === "completed" ? (o.paid ? '<span class="status st-confirmed">مدفوع ✓</span>' : `<button type="button" class="btn btn-sm" onclick="labMarkPaid('${esc(o.ref)}')">💵 تأكيد التحصيل</button>`) : "";
+    return `<div class="appt"><div class="row"><b>${esc(o.ref)}</b> <span>${esc(o.patient_name)} (${esc(o.phone)})</span></div><div class="meta">${esc(o.date)} • ${esc(o.slot)} • المجموع ${fmt(o.total)} • ${LAB_STATUS_AR[o.status] || esc(o.status)}</div><div class="acts">${paidB}</div></div>`;
+  }).join("") : '<p class="sub">لا طلبات في هذه الفترة.</p>';
+};
+window.exportLabFinanceCsv = () => {
+  const f = window._labFin;
+  if (!f || !f.orders.length) return toast("اعرض المالية أولاً أو لا توجد طلبات في الفترة");
+  const q = v => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+  const rows = [["المرجع", "المريض", "الجوال", "التاريخ", "الوقت", "المجموع (ر.ي)", "الحالة", "مدفوع"]];
+  for (const o of f.orders) rows.push([o.ref, o.patient_name, o.phone, o.date, o.slot, o.total, LAB_STATUS_AR[o.status] || o.status, o.paid ? "نعم" : "لا"]);
+  const csv = "﻿" + rows.map(r => r.map(q).join(",")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `lab-finance-${f.from}-${f.to}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+window.openLabPatient = async phone => {
+  openModal('<p class="sub"><span class="spin"></span> جارٍ تحميل ملف المريض…</p>');
+  try {
+    const res = await api("/api/lab/patient?phone=" + encodeURIComponent(phone));
+    const p = res.patient, tt = p.totals;
+    const card = (v, l) => `<div class="stat-card"><b>${v}</b><span>${l}</span></div>`;
+    const rows = p.orders.length ? p.orders.map(o => `<div class="appt"><div class="row"><b>${esc(o.ref)}</b> <span>${esc(o.date)} • ${esc(o.slot)}</span> <span class="status ${o.status === "completed" ? "st-confirmed" : o.status === "cancelled" ? "st-cancelled" : "st-pending"}">${LAB_STATUS_AR[o.status] || esc(o.status)}</span></div><div class="meta">الفحوصات: ${esc((o.tests || []).map(x => x.name).join("، "))} • ${fmt(o.total)}${o.status === "completed" ? (o.paid ? ' • <span class="status st-confirmed">مدفوع ✓</span>' : ' • <span class="status st-pending">غير محصّل</span>') : ""}${o.sample_status ? `<br>${SAMPLE_AR[o.sample_status] || esc(o.sample_status)}` : ""}</div></div>`).join("") : '<p class="sub">لا طلبات سابقة لدى هذا المختبر لهذا المريض.</p>';
+    openModal(`<h2>👤 ملف مريض لدى مختبرك</h2><div class="sub" dir="ltr" style="text-align:right">${esc(p.phone)}</div>
+    <div class="stat-grid">${card(tt.orders, "طلبات سابقة")}${card(tt.completed, "منجزة")}${card(fmt(tt.collected), "ما حصّلته منه")}${card(fmt(tt.outstanding), "عليه مستحق")}</div>
+    ${rows}<button class="btn btn-sec" onclick="closeModal()">إغلاق</button>`, true);
+  } catch (e) { openModal(`<h2>تعذر التحميل</h2><p class="sub">${esc(e.message)}</p>`); }
+};
 
 window.openDashboard = async () => {
   if (!me || !["doctor","secretary","admin","lab","pharmacy"].includes(me.role)) { toast("هذه اللوحة للأطباء والمختبرات والصيدليات والإدارة — سجل الدخول أولاً"); openAuth(); return; }
@@ -1339,6 +1391,18 @@ window.openDashboard = async () => {
         <a class="btn btn-sm btn-sec" href="/lab/${lab.id}" target="_blank" rel="noopener">👁️ معاينة صفحتي العامة</a>
       </div>
       <div id="labStats" class="stat-grid"></div>
+      <details style="margin-top:14px" id="labFinDetails">
+        <summary style="font-weight:800;cursor:pointer">💰 مالية المختبر (التحصيل والتقارير)</summary>
+        <div class="sub" style="margin-top:6px">الفترة افتراضياً آخر 30 يوماً. «المحصّل» ما أكّدت تحصيله نقداً من زر تأكيد التحصيل في أي طلب.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+          <input type="date" id="labFinFrom" style="flex:1;min-width:140px;border:1.5px solid var(--line);border-radius:12px;padding:11px">
+          <input type="date" id="labFinTo" style="flex:1;min-width:140px;border:1.5px solid var(--line);border-radius:12px;padding:11px">
+          <button type="button" class="btn btn-sm" onclick="loadLabFinance()">عرض</button>
+          <button type="button" class="btn btn-sm btn-sec" onclick="exportLabFinanceCsv()">📥 تصدير CSV</button>
+        </div>
+        <div id="labFinCards" class="stat-grid"></div>
+        <div id="labFinList"></div>
+      </details>
       <div class="clinic-tabs">
         <button type="button" class="clinic-tab sel" data-scope="today" onclick="labSetScope('today')">📅 اليوم</button>
         <button type="button" class="clinic-tab" data-scope="upcoming" onclick="labSetScope('upcoming')">القادمة</button>
@@ -1374,6 +1438,7 @@ window.openDashboard = async () => {
         </div><button class="btn btn-sm" type="submit" style="margin-top:12px">حفظ البيانات والجدول</button></form>
       </details>`, true);
       loadLabStats(); loadLabOrdersList();
+      { const fEl = $("#labFinFrom"), tEl = $("#labFinTo"); const fmtD = d => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Aden", year: "numeric", month: "2-digit", day: "2-digit" }).format(d); if (fEl) fEl.value = fmtD(new Date(Date.now() - 29 * 864e5)); if (tEl) tEl.value = fmtD(new Date()); loadLabFinance(); }
       if (LABS.timer) clearInterval(LABS.timer);
       LABS.timer = setInterval(() => { const list=$("#labOrderList"); if(!list || !$("#overlay").classList.contains("open")) return; const ae=document.activeElement; if(ae && $("#modalBody").contains(ae) && ["INPUT","TEXTAREA","SELECT"].includes(ae.tagName)) return; refreshLabDashboard(); }, 45000);
     } else if (me.role==="pharmacy") {
