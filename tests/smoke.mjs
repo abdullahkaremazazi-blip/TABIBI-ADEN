@@ -94,6 +94,44 @@ r = await call("PATCH", `/api/appointments/${ref}/status`, { status: "completed"
 assert.equal(r.status, 200); assert.equal(r.json.appointment.status, "completed");
 step("doctor OTP login + confirmed + completed booking");
 
+// 8b) Doctor manages holidays, blocked slots, and clinic profile
+let av = (await call("GET", `/api/doctors/${doctor.id}/availability?days=14`)).json.days;
+const holDay = av.find((d) => d.date !== first.date) || av[1];
+assert.ok(holDay && holDay.slots.length, "need a second working day for holiday test");
+r = await call("PATCH", "/api/doctor/holidays", { date: holDay.date, action: "add" });
+assert.equal(r.status, 200, JSON.stringify(r.json));
+assert.ok(r.json.holidays.includes(holDay.date));
+av = (await call("GET", `/api/doctors/${doctor.id}/availability?days=14`)).json.days;
+assert.ok(!av.some((d) => d.date === holDay.date), "holiday date must vanish from availability");
+const docDetail = (await call("GET", `/api/doctors/${doctor.id}`)).json.doctor;
+r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض اختبار", phone: "771234567", date: holDay.date, slot: docDetail.slots[0] });
+assert.equal(r.status, 400, "booking on holiday must be rejected");
+r = await call("PATCH", "/api/doctor/holidays", { date: holDay.date, action: "remove" });
+assert.equal(r.status, 200);
+av = (await call("GET", `/api/doctors/${doctor.id}/availability?days=14`)).json.days;
+assert.ok(av.some((d) => d.date === holDay.date), "date must return after holiday removal");
+step("doctor holidays: add blocks date, remove restores it");
+
+const dayB = av.find((d) => d.slots.some((s) => s.available));
+const slotB = dayB.slots.find((s) => s.available).time;
+r = await call("PATCH", "/api/doctor/blocked", { date: dayB.date, slot: slotB, action: "add" });
+assert.equal(r.status, 200, JSON.stringify(r.json));
+let av2 = (await call("GET", `/api/doctors/${doctor.id}/availability?days=14`)).json.days;
+const dayBAfter = av2.find((d) => d.date === dayB.date);
+assert.equal(dayBAfter.slots.find((s) => s.time === slotB).available, false, "blocked slot must be unavailable");
+r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض اختبار", phone: "771234567", date: dayB.date, slot: slotB });
+assert.equal(r.status, 400, "booking a blocked slot must be rejected");
+r = await call("PATCH", "/api/doctor/blocked", { date: dayB.date, slot: slotB, action: "remove" });
+assert.equal(r.status, 200);
+step("doctor blocked slot: blocks one time, removal restores it");
+
+r = await call("PATCH", "/api/doctor/profile", { phone: "770000777", hours: "دوام اختبار" });
+assert.equal(r.status, 200, JSON.stringify(r.json));
+assert.equal(r.json.doctor.phone, "770000777");
+r = await call("PATCH", "/api/doctor/profile", { phone: doctor.phone });
+assert.equal(r.status, 200);
+step("doctor profile update works (and restored)");
+
 // 9) Verified review AFTER completion works, duplicate blocked
 await login("771234567");
 r = await call("POST", `/api/doctors/${doctor.id}/reviews`, { patientName: "مريض اختبار", phone: "771234567", rating: 5, comment: "تجربة ممتازة", bookingRef: ref });
@@ -120,6 +158,10 @@ const admin = await login(adminPhone);
 assert.equal(admin.role, "admin", "ADMIN_PHONE_TEST must be in ADMIN_PHONES env (default 770000000)");
 r = await call("GET", "/api/admin/stats");
 assert.ok(r.json.stats.appointments >= 2);
+r = await call("GET", "/api/admin/notifications?ref=" + encodeURIComponent(ref));
+assert.equal(r.status, 200, JSON.stringify(r.json));
+assert.ok(r.json.notifications.length >= 1, "notification records must exist for the booking");
+step("admin notifications log contains booking notifications");
 r = await call("POST", "/api/admin/doctors", { name: "د. أوقات خاطئة", spec: "طب أسنان", gender: "f", area: "المعلا", clinic: "عيادة", phone: "770000124", fee: 100, slots: ["abc", "25:00 ص"] });
 assert.equal(r.status, 400, "invalid slot format must be rejected, got " + r.status);
 r = await call("POST", "/api/admin/doctors", { name: "د. اختبار آلي", spec: "طب أسنان", gender: "f", area: "المعلا", clinic: "عيادة اختبار", phone: "770000123", fee: 9000, slots: ["09:00 ص"], workdays: [0, 1] });

@@ -8,7 +8,9 @@
   },
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check lib/db.js && node --check lib/seed.js && node --check lib/util.js && node --check tests/smoke.mjs",
-    "test": "node tests/smoke.mjs"
+    "check": "node --check server.js && node --check lib/db.js && node --check lib/seed.js && node --check lib/util.js && node --check scripts/backup.js && node --check scripts/restore.js && node --check tests/smoke.mjs",
+    "test": "node tests/smoke.mjs",
+    "backup": "node scripts/backup.js",
+    "restore": "node scripts/restore.js"
   }
 }

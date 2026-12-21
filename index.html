@@ -135,6 +135,7 @@
   .form2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .form2 .full{grid-column:1/-1}
   @media(max-width:640px){.nav-links a.hide-sm{display:none}.form2{grid-template-columns:1fr}}
+  .legal-btn{background:none;border:none;color:var(--teal-dark);font-weight:800;text-decoration:underline;padding:0;font-size:inherit}
   footer{border-top:1px solid var(--line);background:#fff;padding:26px 0;color:var(--muted)}
   footer .wrap{display:flex;gap:14px;flex-wrap:wrap;align-items:center;justify-content:space-between}
   .toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%) translateY(80px);background:var(--ink);color:#fff;padding:14px 24px;border-radius:14px;font-weight:800;z-index:60;transition:transform .25s;max-width:90vw;text-align:center}
@@ -225,13 +226,19 @@
 <footer>
   <div class="wrap">
     <span>✚ <b style="color:var(--teal-dark)">طبيبي عدن</b> — TABIBI ADEN © 2026</span>
-    <span>البيانات المعروضة تجريبية حالياً — سياسة خصوصية وشروط استخدام قريباً قبل الإطلاق العلني</span>
+    <span><button type="button" class="legal-btn" onclick="openLegal('privacy')">سياسة الخصوصية</button> •
+    <button type="button" class="legal-btn" onclick="openLegal('terms')">شروط الاستخدام</button> •
+    <button type="button" class="legal-btn" onclick="openLegal('disclaimer')">إخلاء المسؤولية الطبية</button></span>
   </div>
 </footer>
 
 <div class="overlay" id="overlay"><div class="modal" id="modalBox" role="dialog" aria-modal="true">
   <button class="close" id="closeModal" type="button" aria-label="إغلاق">✕</button>
   <div id="modalBody"></div>
+</div></div>
+<div class="overlay" id="legalOverlay" style="z-index:70"><div class="modal wide" role="dialog" aria-modal="true">
+  <button class="close" id="closeLegal" type="button" aria-label="إغلاق">✕</button>
+  <div id="legalBody"></div>
 </div></div>
 <div class="toast" id="toast"></div>
 
@@ -417,6 +424,10 @@ window.openBooking = async id => {
       <label class="f" for="pName">اسم المريض</label><input id="pName" autocomplete="name" value="${esc(me?me.name:"")}" placeholder="مثال: أحمد محمد علي">
       <label class="f" for="pPhone">رقم الجوال (للتأكيد والتذكير)</label><input id="pPhone" inputmode="tel" autocomplete="tel" value="${esc(me?me.phone:"")}" placeholder="7xxxxxxxx أو +9677xxxxxxxx">
       <label class="f" for="pNote">ملاحظات (اختياري)</label><textarea id="pNote" rows="2" placeholder="سبب الزيارة أو الأعراض باختصار"></textarea>
+      <label style="display:flex;gap:8px;align-items:flex-start;margin-top:16px;font-weight:700;line-height:1.8;cursor:pointer">
+        <input type="checkbox" id="agreeTerms" style="width:auto;margin-top:6px">
+        <span>أوافق على <button type="button" class="legal-btn" onclick="openLegal('terms')">شروط الاستخدام</button> و<button type="button" class="legal-btn" onclick="openLegal('privacy')">سياسة الخصوصية</button></span>
+      </label>
       <div class="err" id="formErr"></div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:18px;gap:10px;flex-wrap:wrap">
         <span class="fee">الكشفية: ${fmt(doc.fee)}</span>
@@ -439,6 +450,7 @@ window.confirmBooking = async doctorId => {
   if (!BK.slot) return show("اختر وقت الموعد");
   if (name.length<2) return show("فضلاً أدخل اسم المريض");
   if (!validPhone(phone)) return show("رقم جوال يمني غير صحيح — 9 أرقام تبدأ بـ 7 أو بصيغة +967");
+  const agree = $("#agreeTerms"); if (agree && !agree.checked) return show("فضلاً وافق على شروط الاستخدام وسياسة الخصوصية لإتمام الحجز");
   try {
     const res = await post("/api/bookings", {doctorId, patientName:name, phone, date:BK.date, slot:BK.slot, notes:$("#pNote").value});
     const a = res.appointment;
@@ -554,6 +566,38 @@ window.verifyOtp = async () => {
   } catch(e){ err.textContent=e.message; err.style.display="block"; }
 };
 
+
+// ------------------------------------------------------------------- legal
+const LEGAL = {
+  privacy: {title:"سياسة الخصوصية", html:`
+    <p class="sub">آخر تحديث: ديسمبر 2026 — نسخة أولية تُراجع قانونياً قبل الإطلاق العلني.</p>
+    <h3>ما الذي نجمعه؟</h3><p class="sub">عند الحجز نجمع: اسم المريض، رقم الجوال، الموعد المختار، وملاحظاتك الاختيارية عن سبب الزيارة. عند تسجيل الدخول نحتفظ بجلسة دخول على جهازك (كوكيز HttpOnly) فقط. لا نجمع بيانات موقعك ولا نبيع بياناتك لأي طرف.</p>
+    <h3>لماذا؟</h3><p class="sub">لإتمام حجزك، تأكيده لدى العيادة التي اخترتها، وتذكيرك بالموعد عبر SMS أو واتساب. تُشارك بيانات الحجز مع العيادة/الطبيب المختار حصراً، ومع مزوّدي الإرسال (SMS/WhatsApp) بالقدر اللازم للإرسال.</p>
+    <h3>الاحتفاظ والحماية</h3><p class="sub">تُحفظ بيانات الحجز في قاعدة بيانات المنصة طوال فترة تقديم الخدمة ومتطلباتها النظامية، مع تقييد الوصول بالصلاحيات (المريض يرى حجوزه فقط، العيادة حجوزاتها فقط، الإدارة بقدر حاجتها التشغيلية). الملاحظات الصحية التي تكتبها طوعاً تُعامل كبيانات حساسة ولا تُعرض إلا للعيادة المختارة.</p>
+    <h3>حقوقك</h3><p class="sub">لك طلب الاطلاع على بياناتك أو تصحيحها أو حذفها عبر قنوات التواصل المعلنة في التطبيق، وسنرد خلال مدة معقولة. يمكنك إلغاء أي حجز من «حجوزاتي».</p>
+    <h3>التعديلات</h3><p class="sub">قد نحدّث هذه السياسة من وقت لآخر وسننشر النسخة المحدثة هنا.</p>`},
+  terms: {title:"شروط الاستخدام", html:`
+    <p class="sub">آخر تحديث: ديسمبر 2026 — نسخة أولية تُراجع قانونياً قبل الإطلاق العلني.</p>
+    <h3>طبيعة الخدمة</h3><p class="sub">«طبيبي عدن» منصة حجز مواعيد تربطك بالعيادات المشاركة. القرار الطبي والعلاج من اختصاص الطبيب المعالج وحده في عيادته، ولا تقدم المنصة تشخيصاً أو علاجاً.</p>
+    <h3>الحجز والمواعيد</h3><p class="sub">الحجز يصبح مؤكداً عند إشعار التأكيد من العيادة أو المنصة. قد يتغير الدوام أو يُلغى الموعد من العيادة لظروف طارئة وسيتم إشعارك. احضر قبل موعدك بـ15 دقيقة مع نتائج الفحوصات ذات الصلة. الإلغاء أو التأجيل متاح من «حجوزاتي» وفق سياسة العيادة.</p>
+    <h3>الرسوم</h3><p class="sub">رسوم الكشفية تظهر قبل الحجز وتُدفع للعيادة عند الحضور (نقداً أو بالوسيلة التي تعلنها العيادة) ما لم يُتفق على دفع إلكتروني مستقبلاً. المنصة قد تتقاضى من العيادات رسوم خدمة لا تغيّر سعر كشفيتك المعلن.</p>
+    <h3>التقييمات والحساب</h3><p class="sub">التقييمات مرتبطة برقم حجز موثق ويجب أن تعكس تجربتك بصدق. أنت مسؤول عن الحفاظ على رمز الدخول بجوالك وعدم مشاركته، وعن صحة البيانات التي تدخلها.</p>
+    <h3>إيقاف الخدمة</h3><p class="sub">يجوز تعليق أو إنهاء الوصول المسيء أو المخالف لهذه الشروط.</p>`},
+  disclaimer: {title:"إخلاء المسؤولية الطبية", html:`
+    <p class="sub">نسخة أولية تُراجع قانونياً قبل الإطلاق العلني.</p>
+    <h3>ليست خدمة طوارئ</h3><p class="sub">هذا التطبيق للحجوزات المجدولة فقط ولا يتعامل مع الحالات الطارئة. في الطوارئ توجّه فوراً إلى أقرب مستشفى أو اتصل بخدمات الإسعاف المحلية — لا تنتظر رد حجز.</p>
+    <h3>لا تشخيص هنا</h3><p class="sub">المعلومات والملاحظات التي تكتبها عند الحجز لا تُشخِّص حالتك ولا تحل محل الفحص الطبي. التشخيص والعلاج يتمّان في العيادة بعد فحصك.</p>
+    <h3>دقة المعلومات</h3><p class="sub">نسعى لصحة بيانات الأطباء والمواعيد والأسعار، لكنها قد تتغير من العيادات؛ تحقّق من التأكيد الذي يصلك ومن العيادة عند الحضور. حتى اكتمال التحقق الكامل من بيانات كل طبيب قد تكون بعض البيانات تجريبية في مرحلة الإطلاق التجريبي.</p>`}
+};
+window.openLegal = kind => {
+  const doc = LEGAL[kind] || LEGAL.privacy;
+  $("#legalBody").innerHTML = `<h2>${doc.title}</h2>${doc.html}<button class="btn btn-sec" onclick="closeLegal()">إغلاق</button>`;
+  $("#legalOverlay").classList.add("open");
+};
+window.closeLegal = () => $("#legalOverlay").classList.remove("open");
+$("#closeLegal").onclick = closeLegal;
+$("#legalOverlay").addEventListener("click", e => { if (e.target.id==="legalOverlay") closeLegal(); });
+
 // ---------------------------------------------------------------- dashboard
 function apptRow(a, actions){
   return `<div class="appt"><div class="row"><b>${esc(a.ref)}</b> <span>${esc(a.patient_name)} (${esc(a.phone)})</span> <span class="status st-${esc(a.status)}">${STATUS_AR[a.status]||esc(a.status)}</span></div>
@@ -568,14 +612,44 @@ window.dashStatus = async (ref, status) => {
   try { await patch("/api/appointments/"+ref+"/status", {status}); toast("تم تحديث الحجز"); openDashboard(); }
   catch(e){ toast(e.message); }
 };
+window.addHoliday = async () => { const v=$("#holDate").value; if(!v) return toast("اختر تاريخ الإجازة أولاً"); try{ await patch("/api/doctor/holidays",{date:v,action:"add"}); toast("أُضيفت الإجازة — اختفت من التوفر فوراً"); openDashboard(); }catch(e){ toast(e.message); } };
+window.removeHoliday = async date => { try{ await patch("/api/doctor/holidays",{date,action:"remove"}); toast("أُلغيت إجازة " + date); openDashboard(); }catch(e){ toast(e.message); } };
+window.addBlocked = async () => { const d=$("#blkDate").value, s=$("#blkSlot").value; if(!d||!s) return toast("اختر التاريخ والوقت"); try{ await patch("/api/doctor/blocked",{date:d,slot:s,action:"add"}); toast("تم حظر الوقت"); openDashboard(); }catch(e){ toast(e.message); } };
+window.removeBlocked = async (date, slot) => { try{ await patch("/api/doctor/blocked",{date,slot,action:"remove"}); toast("أُلغي حظر " + date + " " + slot); openDashboard(); }catch(e){ toast(e.message); } };
+window.saveProfile = async ev => {
+  ev.preventDefault(); const f=new FormData(ev.target);
+  try { await patch("/api/doctor/profile",{phone:f.get("phone"),whatsapp:f.get("whatsapp"),hours:f.get("hours"),address:f.get("address"),bio:f.get("bio"),qualifications:f.get("qualifications"),languages:String(f.get("languages")).split(/[,،]/).map(x=>x.trim()).filter(Boolean)}); toast("تم حفظ بيانات العيادة ✓"); openDashboard(); loadDoctors(); }
+  catch(e){ toast(e.message); }
+};
 window.openDashboard = async () => {
   if (!me || (me.role!=="doctor"&&me.role!=="admin")) { toast("هذه اللوحة للأطباء والإدارة — سجل الدخول أولاً"); openAuth(); return; }
   openModal('<p class="sub"><span class="spin"></span> جارٍ تحميل لوحتك…</p>', true);
   try {
     if (me.role==="doctor") {
-      const data = await api("/api/doctor/appointments");
+      const [data, docRes] = await Promise.all([api("/api/doctor/appointments"), api("/api/doctors/" + me.doctorId)]);
+      const doc = docRes.doctor;
       const list = data.appointments.length ? data.appointments.map(a=>apptRow(a,true)).join("") : '<p class="sub">لا حجوزات قادمة بعد. شارك رابطك مع مرضاك.</p>';
-      openModal(`<h2>🩺 لوحة العيادة</h2><div class="sub">حجوزاتك القادمة — أكّد الحجز ليصل المريض إشعاراً. الحالة «بانتظار التأكيد» تعني أن المريض حجز ولم تؤكد بعد.</div>${list}`, true);
+      const holChips = (doc.holidays||[]).length ? doc.holidays.map(h=>`<button type="button" class="chip" onclick="removeHoliday('${esc(h)}')" title="انقر للإزالة">🏖️ ${esc(h)} ✕</button>`).join(" ") : '<span class="meta">لا إجازات مجدولة</span>';
+      const blkChips = (doc.blocked_slots||[]).length ? doc.blocked_slots.map(b=>`<button type="button" class="chip" onclick="removeBlocked('${esc(b.date)}','${esc(b.slot)}')" title="انقر للإزالة">⛔ ${esc(b.date)} • ${esc(b.slot)} ✕</button>`).join(" ") : '<span class="meta">لا أوقات محظورة</span>';
+      openModal(`<h2>🩺 لوحة العيادة</h2><div class="sub">حجوزاتك القادمة — أكّد الحجز ليصل المريض إشعاراً. الحالة «بانتظار التأكيد» تعني أن المريض حجز ولم تؤكد بعد.</div>${list}
+      <h3 style="margin:20px 0 8px">🏖️ إجازاتي (انقر على تاريخ لإزالته)</h3>
+      <div class="chips" style="margin-bottom:10px">${holChips}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><input type="date" id="holDate" style="flex:1;min-width:150px;border:1.5px solid var(--line);border-radius:12px;padding:11px"><button type="button" class="btn btn-sm" onclick="addHoliday()">إضافة إجازة</button></div>
+      <h3 style="margin:20px 0 8px">⛔ حظر أوقات محددة</h3>
+      <div class="chips" style="margin-bottom:10px">${blkChips}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><input type="date" id="blkDate" style="flex:1;min-width:140px;border:1.5px solid var(--line);border-radius:12px;padding:11px">
+      <select id="blkSlot" style="flex:1;min-width:120px;border:1.5px solid var(--line);border-radius:12px;padding:11px">${(doc.slots||[]).map(s=>`<option>${esc(s)}</option>`).join("")}</select>
+      <button type="button" class="btn btn-sm" onclick="addBlocked()">حظر الوقت</button></div>
+      <h3 style="margin:20px 0 8px">⚙️ بيانات عيادتي العامة</h3>
+      <form onsubmit="saveProfile(event)"><div class="form2">
+        <div><label class="f">جوال العيادة</label><input name="phone" inputmode="tel" value="${esc(doc.phone||"")}"></div>
+        <div><label class="f">واتساب العيادة</label><input name="whatsapp" inputmode="tel" value="${esc(doc.whatsapp||"")}"></div>
+        <div><label class="f">ساعات الدوام</label><input name="hours" value="${esc(doc.hours||"")}"></div>
+        <div><label class="f">اللغات (افصل بفاصلة)</label><input name="languages" value="${esc((doc.languages||[]).join("، "))}"></div>
+        <div class="full"><label class="f">العنوان التفصيلي (مع علامة مميزة قريبة)</label><input name="address" value="${esc(doc.address||"")}"></div>
+        <div class="full"><label class="f">نبذة عن العيادة/التخصص</label><textarea name="bio" rows="2">${esc(doc.bio||"")}</textarea></div>
+        <div class="full"><label class="f">المؤهلات والخبرات</label><input name="qualifications" value="${esc(doc.qualifications||"")}"></div>
+      </div><button class="btn btn-sm" type="submit" style="margin-top:12px">حفظ البيانات</button></form>`, true);
     } else {
       const [statsRes, apptsRes] = await Promise.all([api("/api/admin/stats"), api("/api/admin/appointments")]);
       const s = statsRes.stats;
@@ -607,9 +681,15 @@ window.openDashboard = async () => {
         <h3 style="margin:20px 0 8px">الأطباء (${docs.length} نشطون)</h3>
         ${docs.map(d=>`<div class="appt"><div class="row"><b>${esc(d.name)}</b><span>${esc(d.spec)} — ${esc(d.area)}</span><span class="meta">${esc(d.phone||"بدون جوال")}</span></div>
           <div class="acts"><button class="btn btn-sm btn-danger" onclick="toggleActive(${d.id},false)">إيقاف الظهور</button></div></div>`).join("")}
+        <h3 style="margin:20px 0 8px">🔔 سجل الإشعارات (الأحدث)</h3>
+        <div id="notifList"><p class="sub">جارٍ التحميل…</p></div>
         <h3 style="margin:20px 0 8px">أحدث الحجوزات</h3>
         ${apptsRes.appointments.slice(0,30).map(a=>apptRow(a,true)).join("") || '<p class="sub">لا حجوزات بعد</p>'}
       `, true);
+      api("/api/admin/notifications?limit=15").then(res=>{
+        const el=$("#notifList"); if(!el) return;
+        el.innerHTML = res.notifications.length ? res.notifications.map(n=>`<div class="appt"><div class="row"><b>#${n.id}</b> <span>${esc(n.channel)}</span> <span class="meta">${esc(n.recipient)}</span> <span class="status ${n.status==="sent"?"st-confirmed":n.status==="failed"?"st-cancelled":"st-pending"}">${esc(n.status)} • محاولات: ${n.attempts}</span></div><div class="meta">${esc(n.appointment_ref||"—")} • ${esc(n.kind||"")} • ${esc((n.message||"").slice(0,110))}</div></div>`).join("") : '<p class="sub">لا إشعارات بعد</p>';
+      }).catch(()=>{});
     }
   } catch(e){ openModal(`<h2>لوحة التحكم</h2><p class="sub">${esc(e.message)}</p>`); }
 };

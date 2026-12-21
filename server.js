@@ -67,12 +67,13 @@ function slotHour(slot) {
 function availability(doctor, wantDays = 7) {
   const out = [];
   const holidays = new Set(doctor.holidays || []);
+  const blocked = new Set((doctor.blocked_slots || []).map((b) => b.date + "|" + b.slot));
   for (let off = 0; off < MAX_BOOKING_DAYS && out.length < wantDays; off++) {
     const d = parseISODate(todayISO(off));
     if (!d || holidays.has(todayISO(off)) || !(doctor.workdays || []).includes(d.getDay())) continue;
     const date = todayISO(off);
     const slots = (doctor.slots || []).map((slot) => {
-      let available = !store.isSlotTaken(doctor.id, date, slot);
+      let available = !blocked.has(date + "|" + slot) && !store.isSlotTaken(doctor.id, date, slot);
       if (available && off === 0) {
         const h = slotHour(slot);
         if (h !== null && h <= adenHour()) available = false;
@@ -135,11 +136,30 @@ async function notify(ref, kind, appt, doctor) {
     ...(doctor.whatsapp ? [{ channel: "whatsapp", recipient: doctor.whatsapp, message: t.clinic }] : []),
   ];
   for (const j of jobs) {
-    const id = store.addNotification({ ref, ...j, status: "queued" });
+    const id = store.addNotification({ ref, kind, ...j, status: "queued" });
+    if (!process.env.NOTIFY_WEBHOOK_URL) {
+      console.log(`[notify] ${j.channel} -> ${j.recipient} (${kind}/${ref}): queued (no provider configured)`);
+      continue;
+    }
     const ok = await postWebhook({ ref, kind, ...j });
-    store.setNotificationStatus(id, ok ? "sent" : "queued");
-    console.log(`[notify] ${j.channel} -> ${j.recipient} (${kind}/${ref}): ${ok ? "sent via webhook" : "queued (no provider configured)"}`);
+    const st = store.recordNotificationAttempt(id, ok);
+    console.log(`[notify] ${j.channel} -> ${j.recipient} (${kind}/${ref}): ${st}`);
   }
+}
+// Retry queued notifications (only when a provider webhook is configured,
+// so attempts are never burned while no provider exists). Max 5 attempts.
+let retryRunning = false;
+async function retryNotifications() {
+  if (retryRunning || !process.env.NOTIFY_WEBHOOK_URL) return;
+  retryRunning = true;
+  try {
+    for (const n of store.pendingNotifications(20)) {
+      const ok = await postWebhook({ ref: n.appointment_ref, kind: n.kind || "notification", channel: n.channel, recipient: n.recipient, message: n.message });
+      const st = store.recordNotificationAttempt(n.id, ok);
+      console.log(`[notify-retry] #${n.id} ${n.channel} -> ${n.recipient}: attempt ${n.attempts + 1} -> ${st}`);
+    }
+  } catch (e) { console.error("[notify-retry]", e.message); }
+  retryRunning = false;
 }
 function runReminders() {
   try {
@@ -305,6 +325,7 @@ async function api(req, res, seg) {
     if ((d.holidays || []).includes(date)) return fail(res, 400, "الطبيب في إجازة هذا اليوم");
     if (!(d.workdays || []).includes(dt.getDay())) return fail(res, 400, "العيادة مغلقة هذا اليوم (يوم عطلة للطبيب)");
     if (!(d.slots || []).includes(slot)) return fail(res, 400, "وقت غير متاح لدى هذا الطبيب");
+    if ((d.blocked_slots || []).some((b) => b.date === date && b.slot === slot)) return fail(res, 400, "هذا الوقت محظور لدى العيادة (إجازة/حظر) — اختر وقتاً آخر");
     if (date === todayISO(0)) { const h = slotHour(slot); if (h !== null && h <= adenHour()) return fail(res, 400, "هذا الوقت مضى اليوم، اختر وقتاً لاحقاً"); }
     let ref = bookingRef();
     let appt;
@@ -363,9 +384,57 @@ async function api(req, res, seg) {
     const list = doctorId ? store.listAppointmentsByDoctor(doctorId) : store.listAllAppointments();
     return sendJson(res, 200, { ok: true, appointments: list.map(enrichAppointment) });
   }
+  // Doctor self-service: holidays, blocked slots, public profile.
+  if (seg[1] === "doctor" && (seg[2] === "holidays" || seg[2] === "blocked" || seg[2] === "profile") && method === "PATCH") {
+    if (!needRole(["doctor", "admin"])) return;
+    const doctorId = user.role === "admin" ? parseInt(body.doctorId || q.get("doctorId") || "0", 10) : user.doctor_id;
+    const doc = doctorId ? store.getDoctor(doctorId) : null;
+    if (!doc) return fail(res, 404, "الطبيب غير موجود");
+    const validDate = (s) => { const v = cleanStr(s, 10); return parseISODate(v) ? v : null; };
+    if (seg[2] === "holidays") {
+      let holidays = [...(doc.holidays || [])];
+      if (Array.isArray(body.holidays)) {
+        holidays = [...new Set(body.holidays.map(validDate).filter(Boolean))].sort();
+        if (holidays.length !== new Set(body.holidays.map((x) => cleanStr(x, 10))).size) return fail(res, 400, "صيغة تاريخ غير صالحة في قائمة الإجازات");
+      } else {
+        const date = validDate(body.date);
+        if (!date) return fail(res, 400, "تاريخ غير صالح (YYYY-MM-DD)");
+        holidays = body.action === "remove" ? holidays.filter((h) => h !== date) : [...new Set([...holidays, date])].sort();
+      }
+      const updated = store.setDoctorHolidays(doc.id, holidays);
+      return sendJson(res, 200, { ok: true, holidays: updated.holidays });
+    }
+    if (seg[2] === "blocked") {
+      const date = validDate(body.date);
+      const slot = cleanStr(body.slot, 20);
+      if (!date) return fail(res, 400, "تاريخ غير صالح");
+      if (!(doc.slots || []).includes(slot)) return fail(res, 400, "الوقت ليس من أوقات دوام هذا الطبيب");
+      let blocked = (doc.blocked_slots || []).filter((b) => !(b.date === date && b.slot === slot));
+      if (body.action !== "remove") blocked = [...blocked, { date, slot }];
+      const updated = store.setDoctorBlockedSlots(doc.id, blocked);
+      return sendJson(res, 200, { ok: true, blocked_slots: updated.blocked_slots });
+    }
+    // profile
+    const fields = {};
+    for (const k of ["hours", "address", "bio", "qualifications"]) if (body[k] !== undefined) fields[k] = cleanStr(body[k], k === "bio" ? 1000 : 300);
+    if (body.languages !== undefined) fields.languages = (Array.isArray(body.languages) ? body.languages : String(body.languages).split(",")).map((x) => cleanStr(x, 30)).filter(Boolean).slice(0, 6);
+    for (const k of ["phone", "whatsapp"]) {
+      if (body[k] === undefined) continue;
+      const raw = cleanStr(body[k], 20);
+      if (!raw) { fields[k] = ""; continue; }
+      const norm = normalizePhone(raw);
+      if (!norm) return fail(res, 400, `رقم ${k === "phone" ? "الجوال" : "واتساب"} غير صحيح`);
+      fields[k] = norm;
+    }
+    return sendJson(res, 200, { ok: true, doctor: store.updateDoctorProfile(doc.id, fields) });
+  }
   if (seg[1] === "admin") {
     if (!needRole(["admin"], "هذه الصلاحية للإدارة فقط")) return;
     if (seg[2] === "stats" && method === "GET") return sendJson(res, 200, { ok: true, stats: store.stats() });
+    if (seg[2] === "notifications" && method === "GET") {
+      const limit = Math.min(200, Math.max(1, parseInt(q.get("limit") || "100", 10) || 100));
+      return sendJson(res, 200, { ok: true, notifications: store.listNotifications({ status: q.get("status") || "", ref: (q.get("ref") || "").toUpperCase(), limit }) });
+    }
     if (seg[2] === "appointments" && method === "GET") {
       const doctorId = parseInt(q.get("doctorId") || "0", 10);
       const list = doctorId ? store.listAppointmentsByDoctor(doctorId, false) : store.listAllAppointments(300);
@@ -455,3 +524,7 @@ server.listen(PORT, HOST, () => console.log(`طبيبي عدن يعمل على h
 runReminders();
 const timer = setInterval(runReminders, 60 * 60 * 1000);
 timer.unref();
+const retryMs = Math.max(3000, parseInt(process.env.NOTIFY_RETRY_MS || "60000", 10) || 60000);
+const retryTimer = setInterval(retryNotifications, retryMs);
+retryTimer.unref();
+setTimeout(retryNotifications, 5000).unref();
