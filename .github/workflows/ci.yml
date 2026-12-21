@@ -1,0 +1,47 @@
+name: CI
+on:
+  push:
+    branches: [main, "arena/**"]
+  pull_request:
+jobs:
+  check-and-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Syntax checks
+        run: npm run check
+      - name: Start mock payment gateway
+        run: |
+          cat > /tmp/mock-gateway.mjs <<'JS'
+          import http from "node:http";
+          const srv = http.createServer((req,res)=>{
+            let b=""; req.on("data",c=>b+=c); req.on("end",()=>{
+              let j={}; try{j=JSON.parse(b)}catch{}
+              res.writeHead(200,{"Content-Type":"application/json"});
+              res.end(JSON.stringify({checkoutUrl:"https://pay.example/checkout/test", providerRef:"pay_"+Date.now()+"_"+Math.random().toString(16).slice(2)}));
+            });
+          });
+          srv.listen(8024, ()=>console.log("mock gateway 8024"));
+          JS
+          node /tmp/mock-gateway.mjs > /tmp/gateway.log 2>&1 &
+          sleep 1
+          curl -s -X POST http://127.0.0.1:8024/ -H 'Content-Type: application/json' -d '{"ping":1}' | head -c 200; echo
+      - name: Start server (isolated DB, payment gateway wired)
+        env:
+          PAYMENT_WEBHOOK_SECRET: ci-test-secret
+        run: |
+          rm -f /tmp/ci-tabibi.db*
+          DATABASE_PATH=/tmp/ci-tabibi.db PORT=8011 PAYMENT_WEBHOOK_URL=http://127.0.0.1:8024/initiate PAYMENT_WEBHOOK_SECRET=ci-test-secret node server.js > /tmp/server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8011/api/health && break; sleep 1; done
+          cat /tmp/server.log
+      - name: Smoke test (Phase A+B+C)
+        env:
+          BASE_URL: http://127.0.0.1:8011
+          PAYMENT_WEBHOOK_SECRET: ci-test-secret
+        run: npm test
+      - name: Server log on failure
+        if: failure()
+        run: cat /tmp/server.log || true

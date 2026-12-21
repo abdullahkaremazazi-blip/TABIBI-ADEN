@@ -58,6 +58,18 @@ npm run restore -- backups/tabibi-<stamp>.db   # مع CONFIRM_RESTORE=YES وإي
 - 🔗 **روابط فردية** `/doctor/:id` قابلة للمشاركة (زر نسخ بملف الطبيب)، `/robots.txt` و`/sitemap.xml` مولدة تلقائياً، وبيانات منظمة JSON-LD — *المحتوى الكامل المفهرس (Prerender) يبقى خطوة لاحقة*
 - 📲 **PWA قابل للتثبيت**: Service Worker (كاش للهيكل + بديل عند انقطاع النت) وأيقونات PNG بحجمي 192/512
 
+## مرحلة C — دفع ومراسلة واستشارات وتحليلات (منفذة)
+
+- **دفع إلكتروني بويبهوك موقّع**: `POST /api/payments/initiate` ينشئ جلسة دفع عبر `PAYMENT_WEBHOOK_URL` (أي بوابة تلتزم بالعقد الموثّق) ويحفظ طلباً `pending`؛ و`POST /api/payments/callback` يتحقق من توقيع `x-webhook-signature` (HMAC-SHA256) قبل اعتماد `paid_online` على الحجز. بدون إعداد البوابة يعود `503 PAYMENT_NOT_CONFIGURED` وتستمر تجربة «الدفع عند الحضور». يمنع الدفع المزدوج (409).
+- **استشارات عن بُعد**: لكل طبيب `teleconsult` (`video`/`phone`) يظهر في البطاقات والملف ونموذج الحجز؛ الحجز بنوع غير مدعوم يُرفض (400). تُحفظ القيمة في `consultation_type`.
+- **مراسلة آمنة لكل حجز**: `GET /api/appointments/:ref/thread` و`POST .../messages` — المالك/العيادة/الإدارة فقط، الحجز الملغي مغلق، وإشعار للطرف الآخر.
+- **مستندات الملف الصحي**: رفع PDF/PNG/JPG حتى 2MB مع فحص الـmagic bytes، تخزين خارج الجذر العام، وتنزيل مقيّد بالصلاحية؛ `storage_key` لا يُسرّب أبداً.
+- **صفحات أطباء مفهرسة (SSR-lite)**: `/doctor/:id` تُقدّم HTML كاملاً بلا JavaScript (عنوان/وصف/canonical/OpenGraph/JSON-LD `Physician` ومواعيد حقيقية) ثم زر الحجز يفتح التطبيق.
+- **تحليلات الإدارة**: `GET /api/admin/metrics?days=7` — سلسلة يومية (حجوزات/اكتمال/إلغاء)، أهم الأطباء، إيرادات محصلة، ومرشحي عدم الحضور؛ تعرضها لوحة الإدارة.
+- **أداء**: التوفر يُحسب باستعلامين بنطاقيّين (لا استعلام لكل وقت)، ضغط gzip للـJSON والصفحة الرئيسية، وترقيم `?limit&offset` لقائمة الأطباء.
+- **تشغيل احترافي**: GitHub Actions (فحص + اختبار دخان كامل مع بوابة وهمية موقعة) وDockerfile + docker-compose (صحة جاهزة، مستخدم غير جذري، مجلدات بيانات دائمة).
+- الاختبار الآلي: `npm test` (30 خطوة عبر المراحل A+B+C) — انظر قسم التشغيل.
+
 ## مرحلة A — جاهزية الإطلاق المغلق (منفذة)
 
 - 🏖️ **إدارة تقويم الطبيب من لوحته**: إجازات كاملة وحظر أوقات محددة (`PATCH /api/doctor/holidays` و`/blocked`) — تختفي فوراً من التوفر وتُرفض عند الحجز مباشرة، مع تعديل بيانات العيادة العامة (جوال/واتساب/عنوان/نبذة) من `PATCH /api/doctor/profile`
@@ -87,10 +99,17 @@ npm run restore -- backups/tabibi-<stamp>.db   # مع CONFIRM_RESTORE=YES وإي
 | `/api/doctor/holidays` · `/blocked` · `/profile` | PATCH | إجازات وحظر أوقات وبيانات العيادة (طبيب/مشرف) |
 | `/api/admin/notifications?status=&ref=` | GET | سجل الإشعارات وعدد محاولاتها |
 | `/api/admin/stats` · `/appointments` · `/doctors` | GET/POST/PATCH | لوحة الإدارة |
+| `/api/payments/initiate` | POST | إنشاء جلسة دفع إلكتروني للحجز (مالك/عيادة/إدارة) |
+| `/api/payments/callback` | POST | ويبهوك البوابة (توقيع HMAC-SHA256) — يعتمد `paid_online` |
+| `/api/appointments/:ref/thread` | GET | رسائل الحجز + مستنداته (للمخوّلين فقط) |
+| `/api/appointments/:ref/messages` | POST | إرسال رسالة داخل محادثة الحجز |
+| `/api/appointments/:ref/documents` | POST | رفع مستند صحي (PDF/PNG/JPG ≤2MB، فحص magic) |
+| `/api/documents/:id?phone=` | GET | تنزيل مستند (للمخوّلين فقط) |
+| `/api/admin/metrics?days=7` | GET | تحليلات: سلسلة يومية، أهم الأطباء، إيرادات |
 
 ## متغيرات البيئة
 
-انظر [`.env.example`](.env.example): `PORT`، `NODE_ENV=production`، `ADMIN_PHONES`، `NOTIFY_WEBHOOK_URL/TOKEN`، `DATABASE_PATH`.
+انظر [`.env.example`](.env.example): `PORT`، `NODE_ENV=production`، `ADMIN_PHONES`، `NOTIFY_WEBHOOK_URL/TOKEN`، `DATABASE_PATH`، ومتغيرات بوابة الدفع `PAYMENT_WEBHOOK_URL/TOKEN/SECRET` و`PAYMENT_PROVIDER`.
 
 ## بنية المشروع
 
@@ -107,7 +126,7 @@ npm run restore -- backups/tabibi-<stamp>.db   # مع CONFIRM_RESTORE=YES وإي
 ## قبل الإطلاق العلني (خارج الكود)
 
 1. استبدال البيانات التجريبية بأطباء حقيقيين باتفاقات رسمية (أو من لوحة الإدارة).
-2. ربط مزوّد SMS/WhatsApp فعلي عبر `NOTIFY_WEBHOOK_URL` (الحمولة موثقة في `.env.example`).
+2. ربط مزوّد SMS/WhatsApp فعلي عبر `NOTIFY_WEBHOOK_URL` (الحمولة موثقة في `.env.example`)، وربط بوابة دفع حقيقية عبر `PAYMENT_WEBHOOK_URL/SECRET` (عقد الـwebhook موثّق في قسم مرحلة C).
 3. ضبط `NODE_ENV=production` و`ADMIN_PHONES` الحقيقية، ونشر خلف HTTPS على نطاق.
 4. نشر سياسة خصوصية وشروط استخدام (البيانات الصحية حساسة).
 

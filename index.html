@@ -292,6 +292,8 @@ function buildChips(){
 window.setSpec = s => { state.spec=s; buildChips(); loadDoctors(); };
 
 const minFee = d => (d.services && d.services.length) ? Math.min(...d.services.map(s=>s.price)) : d.fee;
+const TELE_AR = v => v==="video" ? "📹 فيديو عن بُعد" : v==="phone" ? "📞 هاتف عن بُعد" : "🏥 في العيادة";
+const teleLabel = arr => (arr||[]).map(TELE_AR).join("، ");
 function doctorCard(d){
   const fav = favs.has(d.id);
   const next = d.nextAvailable ? "⏰ أقرب موعد: " + esc(d.nextAvailable.label) + " " + esc(d.nextAvailable.slot) : "⏰ لا مواعيد قريبة";
@@ -302,7 +304,7 @@ function doctorCard(d){
       <div class="meta">📍 ${esc(d.area)} • ${esc(d.clinic)}</div></div>
     </div>
     <div><span class="stars">${stars(d.rating)}</span> <span class="rating">${d.rating}</span> <span class="meta">(${d.reviews_count} مراجعة) • خبرة ${d.exp} سنة</span></div>
-    <div class="tags">${(d.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join("")}${(d.insurance||[]).length?`<span class="tag">🛡️ تأمين ${esc(d.insurance.join("، "))}</span>`:""}<span class="tag amber">${next}</span>${d.featured?'<span class="tag amber">⭐ مميز</span>':""}</div>
+    <div class="tags">${(d.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join("")}${(d.insurance||[]).length?`<span class="tag">🛡️ تأمين ${esc(d.insurance.join("، "))}</span>`:""}${(d.teleconsult||[]).length?`<span class="tag">📱 عن بُعد: ${esc(teleLabel(d.teleconsult))}</span>`:""}<span class="tag amber">${next}</span>${d.featured?'<span class="tag amber">⭐ مميز</span>':""}</div>
     <div class="meta">🕘 الدوام: ${esc(d.hours)}<br>🗣️ ${esc((d.languages||[]).join("، "))}</div>
     <div class="card-foot">
       <span class="fee">${minFee(d)<d.fee?`تبدأ من ${fmt(minFee(d))}`:fmt(d.fee)} <small>/ كشفية</small></span>
@@ -379,6 +381,7 @@ window.openProfile = async id => {
         <div><b>الكشفية</b>${fmt(d.fee)} <span class="meta">(تُدفع عند الحضور)</span></div>
         <div><b>اللغات</b>${esc((d.languages||[]).join("، ")||"العربية")}</div>
         <div><b>التأمين المقبول</b>${esc((d.insurance||[]).join("، ")||"—")} </div>
+        <div><b>استشارات عن بُعد</b>${(d.teleconsult||[]).length ? esc(teleLabel(d.teleconsult)) : '<span class="meta">غير متاحة — الحضور في العيادة فقط</span>'}</div>
         <div><b>التخصصات الفرعية</b>${esc((d.tags||[]).join("، ")||"—")}</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
@@ -428,13 +431,20 @@ window.openBooking = async id => {
   try {
     const data = await api("/api/doctors/" + id + "/availability?days=14");
     const doc = doctors.find(d=>d.id===id) || (await api("/api/doctors/"+id)).doctor;
-    BK = {doctor:doc, days:data.days, date:null, slot:null, serviceIndex:0, holdToken:null};
+    BK = {doctor:doc, days:data.days, date:null, slot:null, serviceIndex:0, holdToken:null, consultationType:'clinic'};
     const dayOpts = data.days.map((d,i)=>`<option value="${i}">${esc(d.label)} — ${esc(d.date)}</option>`).join("");
     openModal(`
       <h2>حجز موعد</h2>
       <div class="sub">${esc(doc.name)} — ${esc(doc.spec)}<br>${esc(doc.clinic)} (${esc(doc.area)}) • الكشفية ${fmt(doc.fee)} تُدفع عند الحضور في العيادة</div>
       <label class="f" for="serviceSel">اختر الخدمة</label>
       <select id="serviceSel" onchange="pickService(this.value)">${(doc.services||[]).map((s,i)=>`<option value="${i}">${esc(s.name)} — ${fmt(s.price)} (${s.duration} دقيقة تقريباً)</option>`).join("")}</select>
+      <label class="f" for="consultSel">نوع الاستشارة</label>
+      <select id="consultSel">
+        <option value="clinic">🏥 في العيادة</option>
+        ${(doc.teleconsult||[]).includes("video")?`<option value="video">📹 فيديو عن بُعد</option>`:""}
+        ${(doc.teleconsult||[]).includes("phone")?`<option value="phone">📞 مكالمة هاتفية</option>`:""}
+      </select>
+      ${(doc.teleconsult||[]).length?'<div class="hint">يبقى وقت الحجز كما هو؛ عند اختيار «عن بُعد» ستتواصل معك العيادة في الموعد عبر الفيديو/الهاتف دون حضور.</div>':''}
       <label class="f" for="daySel">اختر اليوم (مواعيد حقيقية من الجدول)</label>
       <select id="daySel" onchange="pickDay(this.value)">${dayOpts}</select>
       <label class="f">اختر الوقت المتاح</label><div class="slots" id="slots"></div>
@@ -498,15 +508,16 @@ window.confirmBooking = async doctorId => {
   const agree = $("#agreeTerms"); if (agree && !agree.checked) return show("فضلاً وافق على شروط الاستخدام وسياسة الخصوصية لإتمام الحجز");
   if (BK.slot && !BK.holdToken) await maybeHold();
   try {
-    const res = await post("/api/bookings", {doctorId, patientName:name, phone, date:BK.date, slot:BK.slot, notes:$("#pNote").value, serviceIndex:BK.serviceIndex||0, holdToken:BK.holdToken||undefined});
+    const res = await post("/api/bookings", {doctorId, patientName:name, phone, date:BK.date, slot:BK.slot, notes:$("#pNote").value, serviceIndex:BK.serviceIndex||0, holdToken:BK.holdToken||undefined, consultationType:($("#consultSel")?$("#consultSel").value:"clinic")});
     const a = res.appointment;
     try{ const refs=JSON.parse(localStorage.getItem("tabibi-refs")||"[]"); refs.unshift(a.ref); localStorage.setItem("tabibi-refs", JSON.stringify(refs.slice(0,20))); localStorage.setItem("tabibi-phone", a.phone);}catch(e){}
     const waMsg = `مرحباً، قمت بحجز موعد عبر طبيبي عدن.\nالرقم المرجعي: ${a.ref}\nالمريض: ${a.patient_name}\nالموعد: ${a.date} الساعة ${a.slot}\nفضلاً تأكيد الحجز.`;
     openModal(`<div class="success-box">
       <div class="ok">✓</div><h2>تم استلام حجزك بنجاح</h2>
-      <p class="sub">${esc(a.patient_name)}، موعدك لدى ${esc(a.doctorName)}<br>${a.service_name?esc(a.service_name)+"<br>":""}${esc(a.date)} • الساعة ${esc(a.slot)}<br>${esc(a.clinic)} — ${esc(a.area)}</p>
+      <p class="sub">${esc(a.patient_name)}، موعدك لدى ${esc(a.doctorName)}<br>${a.service_name?esc(a.service_name)+"<br>":""}${esc(a.date)} • الساعة ${esc(a.slot)}<br>${esc(a.clinic)} — ${esc(a.area)}<br>النوع: <b>${TELE_AR(a.consultation_type||"clinic")}</b></p>
       <div class="ref">رقم الحجز: ${esc(a.ref)}</div>
-      <p class="sub">حُفظت بيانات الحجز في النظام وتصل العيادة إشعاراً بها.<br>رسوم الكشفية ${fmt(a.price)} تُدفع عند الحضور. فضلاً احضر قبل الموعد بـ15 دقيقة.</p>
+      <p class="sub">حُفظت بيانات الحجز في النظام وتصل العيادة إشعاراً بها.<br>رسوم الكشفية ${fmt(a.price)} — يمكنك دفعها الآن إلكترونياً أو عند الحضور في العيادة.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button type="button" class="btn" onclick="payOnline('${esc(a.ref)}','${esc(a.phone)}')">💳 ادفع إلكترونياً الآن</button><button type="button" class="btn btn-sec" onclick="openThread('${esc(a.ref)}','${esc(a.phone)}')">💬 مراسلة العيادة ورفع مستندات</button></div>
       ${a.doctorWhatsapp?`<a class="btn btn-wa" href="${waLink(a.doctorWhatsapp, waMsg)}" target="_blank" rel="noopener">💬 تأكيد أسرع عبر واتساب العيادة</a>`:""}
       <div style="margin-top:12px"><button class="btn btn-sec" onclick="closeModal()">تم، شكراً</button></div>
     </div>`);
@@ -521,10 +532,12 @@ window.confirmBooking = async doctorId => {
 // ------------------------------------------------------------ my appointments
 function apptCard(a, canCancel){
   const wa = a.doctorWhatsapp ? `<a class="btn btn-sm btn-wa" href="${waLink(a.doctorWhatsapp, "مرحباً، بخصوص حجزي " + a.ref + " لدى " + a.doctorName)}" target="_blank" rel="noopener">واتساب</a>` : "";
+  const payChip = a.payment_status==="paid_online" ? '<span class="status st-confirmed">مدفوع إلكترونياً ✓</span>' : a.payment_status==="paid_at_clinic" ? '<span class="status st-confirmed">مدفوع في العيادة ✓</span>' : '<span class="status st-pending">الدفع عند الحضور</span>';
+  const phoneFor = esc(a.phone || (me?me.phone:""));
   return `<div class="appt">
-    <div class="row"><b>${esc(a.doctorName)}</b> <span class="spec">${esc(a.doctorSpec)}</span> <span class="status st-${esc(a.status)}">${STATUS_AR[a.status]||esc(a.status)}</span> ${a.payment_status==="paid_at_clinic"?'<span class="status st-confirmed">مدفوع في العيادة ✓</span>':'<span class="status st-pending">الدفع عند الحضور</span>'}</div>
-    <div class="meta">📍 ${esc(a.clinic)} — ${esc(a.area)}<br>📅 ${esc(a.date)} الساعة ${esc(a.slot)} • ${a.service_name?esc(a.service_name)+" — ":""}الكشفية ${fmt(a.price)}<br>رقم الحجز: <b>${esc(a.ref)}</b>${a.notes?`<br>ملاحظاتك: ${esc(a.notes)}`:""}</div>
-    <div class="acts">${wa}${canCancel?`<button class="btn btn-sm btn-sec" onclick="openReschedule('${esc(a.ref)}',${a.doctor_id})">تعديل الموعد</button><button class="btn btn-sm btn-danger" onclick="cancelAppt('${esc(a.ref)}')">إلغاء الحجز</button>`:""}<button class="btn btn-sm btn-sec" onclick="openProfile(${a.doctor_id})">ملف الطبيب</button></div>
+    <div class="row"><b>${esc(a.doctorName)}</b> <span class="spec">${esc(a.doctorSpec)}</span> <span class="status st-${esc(a.status)}">${STATUS_AR[a.status]||esc(a.status)}</span> ${payChip}</div>
+    <div class="meta">📍 ${esc(a.clinic)} — ${esc(a.area)}<br>📅 ${esc(a.date)} الساعة ${esc(a.slot)} • ${TELE_AR(a.consultation_type||"clinic")} • ${a.service_name?esc(a.service_name)+" — ":""}الكشفية ${fmt(a.price)}<br>رقم الحجز: <b>${esc(a.ref)}</b>${a.notes?`<br>ملاحظاتك: ${esc(a.notes)}`:""}</div>
+    <div class="acts">${wa}${canCancel?`<button class="btn btn-sm btn-sec" onclick="openReschedule('${esc(a.ref)}',${a.doctor_id})">تعديل الموعد</button><button class="btn btn-sm btn-danger" onclick="cancelAppt('${esc(a.ref)}')">إلغاء الحجز</button>`:""}<button class="btn btn-sm btn-sec" onclick="openProfile(${a.doctor_id})">ملف الطبيب</button><button type="button" class="btn btn-sm btn-sec" onclick="openThread('${esc(a.ref)}','${phoneFor}')">💬 الرسائل والمستندات</button>${(a.status!=="cancelled" && a.payment_status!=="paid_online" && a.payment_status!=="paid_at_clinic")?`<button type="button" class="btn btn-sm" onclick="payOnline('${esc(a.ref)}','${phoneFor}')">💳 دفع إلكتروني</button>`:""}</div>
   </div>`;
 }
 window.cancelAppt = async ref => {
@@ -533,6 +546,69 @@ window.cancelAppt = async ref => {
   try { await patch("/api/appointments/"+ref+"/status", {status:"cancelled", phone}); toast("تم إلغاء الحجز"); openMine(); loadDoctors(); }
   catch(e){ toast(e.message); }
 };
+// -------------------------------------------------- Phase C: thread + payments
+window.openThread = async (ref, phone) => {
+  const ph = phone || (me?me.phone:"") || localStorage.getItem("tabibi-phone") || "";
+  window._thread = {ref, phone:ph};
+  openModal('<p class="sub"><span class="spin"></span> جارٍ تحميل المحادثة…</p>', true);
+  try {
+    const data = await api("/api/appointments/"+encodeURIComponent(ref)+"/thread?phone="+encodeURIComponent(ph));
+    const a = data.appointment;
+    const msgs = (data.messages||[]).map(m=>{
+      const mine = (m.sender_role==="patient");
+      return `<div style="margin:8px 0;display:flex;${mine?"justify-content:flex-start":"justify-content:flex-end"}"><div style="max-width:82%;background:${mine?"#e8f3f0":"#0e7c6b"};color:${mine?"#12312e":"#fff"};border:1px solid var(--line);border-radius:14px;padding:10px 12px;line-height:1.8"><div style="font-weight:800;font-size:13px">${m.sender_role==="doctor"?"🩺 العيادة":m.sender_role==="admin"?"🛡️ الإدارة":"👤 المريض"} <span style="opacity:.7;font-weight:400">${esc((m.created_at||"").replace("T"," ").slice(0,16))}</span></div><div>${esc(m.body)}</div></div></div>`;
+    }).join("") || '<p class="sub">لا رسائل بعد — اكتب أول رسالة للعيادة هنا بأمان داخل المنصة.</p>';
+    const docs = (data.documents||[]).map(d=>`<div class="appt"><div class="row"><b>${esc(d.file_name)}</b><span class="meta">${esc(d.mime)} • ${Math.max(1,Math.round((d.size||0)/1024))}KB</span></div><div class="acts"><a class="btn btn-sm btn-sec" href="/api/documents/${d.id}?phone=${encodeURIComponent(ph)}">⬇️ تنزيل</a></div></div>`).join("") || '<p class="sub">لم تُرفع مستندات بعد (تحاليل، أشعة، وصفات سابقة).</p>';
+    openModal(`<h2>💬 محادثة الحجز ${esc(ref)}</h2>
+      <div class="sub">${esc(a.doctorName||"")} • ${esc(a.date||"")} ${esc(a.slot||"")} • ${TELE_AR(a.consultation_type||"clinic")} — التواصل هنا محمي ولا يظهر لبقية المرضى.</div>
+      <div id="threadMsgs" style="max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:14px;padding:12px;margin:12px 0;background:#fbfdfc">${msgs}</div>
+      <label class="f" for="msgBody">رسالتك للعيادة</label>
+      <textarea id="msgBody" rows="3" placeholder="اكتب استفسارك أو أي معلومات تريد مشاركتها قبل الكشفية…"></textarea>
+      <div class="err" id="thErr"></div>
+      <button type="button" class="btn" style="margin-top:10px" onclick="sendThreadMsg()">إرسال الرسالة</button>
+      <h3 style="margin:20px 0 8px">📎 ملفي الصحي لهذا الحجز</h3>
+      ${docs}
+      <label class="f" for="docFile">رفع مستند (PDF أو صورة حتى 2MB)</label>
+      <input type="file" id="docFile" accept=".pdf,image/png,image/jpeg" style="border:1.5px solid var(--line);border-radius:12px;padding:10px;width:100%">
+      <div class="hint">تُحفظ المستندات مقيدة بأنها لا تصل إلا لك ولعيادتك والإدارة. لا ترفع صوراً لحالات طارئة — هذه للمواعيد المجدولة.</div>
+      <button type="button" class="btn btn-sec" style="margin-top:10px" onclick="uploadThreadDoc()">رفع المستند</button>
+      ${a.payment_status!=="paid_online" && a.payment_status!=="paid_at_clinic" ? `<div style="margin-top:16px"><button type="button" class="btn" onclick="payOnline('${esc(ref)}','${esc(ph)}')">💳 دفع الكشفية إلكترونياً ${fmt(a.price||0)}</button></div>` : ""}
+    `, true);
+    const box=$("#threadMsgs"); if(box) box.scrollTop=box.scrollHeight;
+  } catch(e){ openModal(`<h2>💬 محادثة الحجز</h2><p class="sub">${esc(e.message)}</p><button class="btn btn-sec" onclick="closeModal()">إغلاق</button>`); }
+};
+window.sendThreadMsg = async () => {
+  const th = window._thread || {}; const err=$("#thErr"); const show=m=>{err.textContent=m;err.style.display="block";};
+  const body = ($("#msgBody")||{}).value || "";
+  if (body.trim().length<1) return show("اكتب نص الرسالة أولاً");
+  try { await post("/api/appointments/"+encodeURIComponent(th.ref)+"/messages", {phone: th.phone || (me?me.phone:""), body}); toast("تم إرسال الرسالة ✓"); openThread(th.ref, th.phone); }
+  catch(e){ show(e.message); }
+};
+window.uploadThreadDoc = async () => {
+  const th = window._thread || {}; const err=$("#thErr"); const show=m=>{err.textContent=m;err.style.display="block";};
+  const f = ($("#docFile")||{}).files?.[0];
+  if (!f) return show("اختر ملفاً أولاً");
+  if (f.size > 2*1024*1024) return show("الملف أكبر من 2 ميجابايت");
+  try {
+    const buf = new Uint8Array(await f.arrayBuffer());
+    let bin=""; for(let i=0;i<buf.length;i+=8192){ bin += String.fromCharCode(...buf.subarray(i,i+8192)); }
+    await post("/api/appointments/"+encodeURIComponent(th.ref)+"/documents", {phone: th.phone || (me?me.phone:""), fileName:f.name, mime:f.type, dataBase64:btoa(bin)});
+    toast("تم رفع المستند ✓"); openThread(th.ref, th.phone);
+  } catch(e){ show(e.message); }
+};
+window.payOnline = async (ref, phone) => {
+  const ph = phone || (me?me.phone:"") || localStorage.getItem("tabibi-phone") || "";
+  try {
+    const res = await post("/api/payments/initiate", {ref, phone:ph, method:"wallet"});
+    if (res.checkoutUrl) { toast("جارٍ تحويلك لبوابة الدفع…"); window.open(res.checkoutUrl, "_blank"); }
+    else toast("تم إنشاء طلب الدفع — ستصلك حالة الدفع في حجوزاتي");
+  } catch(e){
+    if (e.code==="PAYMENT_NOT_CONFIGURED" || /غير مفعّل/.test(e.message||"")) {
+      openModal(`<h2>💳 الدفع الإلكتروني</h2><p class="sub">الدفع الإلكتروني غير مفعّل بعد على هذه المنصة التجريبية. كشفيتك محفوظة لحجزك <b>${esc(ref)}</b> وتُدفع عند الحضور في العيادة نقداً أو بالوسيلة التي تعلنها — لا حاجة لأي إجراء إضافي.</p><button class="btn btn-sec" onclick="closeModal()">فهمت</button>`);
+    } else toast(e.message);
+  }
+};
+
 let RS = null;
 window.openReschedule = async (ref, doctorId) => {
   openModal('<p class="sub"><span class="spin"></span> جارٍ تحميل المواعيد المتاحة…</p>');
@@ -694,11 +770,12 @@ function svcRow(s){
 window.addSvcRow = () => { const el=$("#svcList"); if(el) el.insertAdjacentHTML("beforeend", svcRow({})); };
 function apptRow(a, actions){
   return `<div class="appt"><div class="row"><b>${esc(a.ref)}</b> <span>${esc(a.patient_name)} (${esc(a.phone)})</span> <span class="status st-${esc(a.status)}">${STATUS_AR[a.status]||esc(a.status)}</span></div>
-  <div class="meta">${esc(a.doctorName)} • ${esc(a.date)} ${esc(a.slot)}${a.notes?` • «${esc(a.notes)}»`:""}</div>
+  <div class="meta">${esc(a.doctorName)} • ${esc(a.date)} ${esc(a.slot)} • ${TELE_AR(a.consultation_type||"clinic")} • ${a.payment_status==="paid_online"?"مدفوع إلكترونياً ✓":a.payment_status==="paid_at_clinic"?"مدفوع في العيادة ✓":"غير مدفوع بعد"}${a.notes?` • «${esc(a.notes)}»`:""}</div>
   ${actions?`<div class="acts">
     ${a.status==="pending"?`<button class="btn btn-sm" onclick="dashStatus('${esc(a.ref)}','confirmed')">تأكيد</button>`:""}
     ${a.status==="confirmed"?`<button class="btn btn-sm" onclick="dashStatus('${esc(a.ref)}','completed',{paymentStatus:'paid_at_clinic',paymentMethod:'cash'})">إتمام الزيارة (تم الدفع)</button>`:""}
     ${(a.status==="pending"||a.status==="confirmed")?`<button class="btn btn-sm btn-danger" onclick="dashStatus('${esc(a.ref)}','cancelled')">إلغاء</button>`:""}
+    <button type="button" class="btn btn-sm btn-sec" onclick="openThread('${esc(a.ref)}','${esc(a.phone||"")}')">💬 الرسائل والمستندات</button>
   </div>`:""}</div>`;
 }
 window.dashStatus = async (ref, status, extra) => {
@@ -715,7 +792,10 @@ window.saveProfile = async ev => {
   const insurance = [];
   if (document.querySelector('input[name="insPrivate"]')?.checked) insurance.push("خاص");
   if (document.querySelector('input[name="insGov"]')?.checked) insurance.push("حكومي");
-  try { await patch("/api/doctor/profile",{phone:f.get("phone"),whatsapp:f.get("whatsapp"),hours:f.get("hours"),address:f.get("address"),bio:f.get("bio"),qualifications:f.get("qualifications"),languages:String(f.get("languages")).split(/[,،]/).map(x=>x.trim()).filter(Boolean),services,insurance}); toast("تم حفظ بيانات العيادة ✓"); openDashboard(); loadDoctors(); }
+  const teleconsult = [];
+  if (document.querySelector('input[name="teleVideo"]')?.checked) teleconsult.push("video");
+  if (document.querySelector('input[name="telePhone"]')?.checked) teleconsult.push("phone");
+  try { await patch("/api/doctor/profile",{phone:f.get("phone"),whatsapp:f.get("whatsapp"),hours:f.get("hours"),address:f.get("address"),bio:f.get("bio"),qualifications:f.get("qualifications"),languages:String(f.get("languages")).split(/[,،]/).map(x=>x.trim()).filter(Boolean),services,insurance,teleconsult}); toast("تم حفظ بيانات العيادة ✓"); openDashboard(); loadDoctors(); }
   catch(e){ toast(e.message); }
 };
 window.openDashboard = async () => {
@@ -752,9 +832,13 @@ window.openDashboard = async () => {
           <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="insPrivate" ${(doc.insurance||[]).includes("خاص")?"checked":""}> 🛡️ أقبل التأمين الخاص</label>
           <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="insGov" ${(doc.insurance||[]).includes("حكومي")?"checked":""}> أقبل التأمين الحكومي</label>
         </div>
+        <div class="full" style="display:flex;gap:18px;flex-wrap:wrap">
+          <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="teleVideo" ${(doc.teleconsult||[]).includes("video")?"checked":""}> 📹 استشارات فيديو عن بُعد</label>
+          <label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="telePhone" ${(doc.teleconsult||[]).includes("phone")?"checked":""}> 📞 استشارات هاتفية</label>
+        </div>
       </div><button class="btn btn-sm" type="submit" style="margin-top:12px">حفظ البيانات</button></form>`, true);
     } else {
-      const [statsRes, apptsRes] = await Promise.all([api("/api/admin/stats"), api("/api/admin/appointments")]);
+      const [statsRes, apptsRes, metricsRes] = await Promise.all([api("/api/admin/stats"), api("/api/admin/appointments"), api("/api/admin/metrics?days=7").catch(()=>({metrics:null}))]);
       const s = statsRes.stats;
       const docs = (await api("/api/doctors")).doctors;
       openModal(`
@@ -767,6 +851,14 @@ window.openDashboard = async () => {
           <div class="stat"><b>${s.completed}</b><span>زيارات مكتملة</span></div>
           <div class="stat"><b>${s.cancelled}</b><span>ملغية</span></div>
         </div>
+        ${metricsRes.metrics ? `<h3 style="margin:18px 0 8px">📊 تحليلات آخر 7 أيام</h3>
+        <div class="admin-stats">
+          <div class="stat"><b>${fmt(metricsRes.metrics.revenueCollected||0)}</b><span>إيرادات محصّلة (ر.ي)</span></div>
+          <div class="stat"><b>${metricsRes.metrics.paidCount||0}</b><span>حجز مدفوع</span></div>
+          <div class="stat"><b>${metricsRes.metrics.noShowCandidates||0}</b><span>مواعيد فائتة محتملة</span></div>
+        </div>
+        <div style="margin-top:10px">${(metricsRes.metrics.days||[]).map(d=>`<div class="meta">${esc(d.date)} — حجوزات: <b>${d.bookings}</b> • مكتملة: ${d.completed} • ملغية: ${d.cancelled}</div>`).join("")}</div>
+        ${(metricsRes.metrics.topDoctors||[]).length?`<div class="meta" style="margin-top:6px">🏆 الأكثر حجزاً: ${metricsRes.metrics.topDoctors.map(x=>esc(x.name)+" ("+x.bookings+")").join("، ")}</div>`:""}` : ""}
         <h3 style="margin:16px 0 4px">➕ إضافة طبيب جديد</h3>
         <form onsubmit="submitDoctor(event)" class="form2">
           <div><label class="f">الاسم</label><input name="name" required placeholder="د. ..."></div>
@@ -779,6 +871,7 @@ window.openDashboard = async () => {
           <div><label class="f">سنوات الخبرة</label><input name="exp" type="number" min="0" value="5"></div>
           <div class="full"><label class="f">الأوقات (افصل بفاصلة)</label><input name="slots" value="09:00 ص, 10:00 ص, 04:00 م, 05:00 م"></div>
           <div class="full"><label class="f">العنوان التفصيلي وساعات الدوام (اختياري)</label><input name="address" placeholder="الحي — الشارع — علامة مميزة"></div>
+          <div class="full" style="display:flex;gap:18px;flex-wrap:wrap"><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="teleVideo"> 📹 فيديو عن بُعد</label><label class="chk" style="display:flex;gap:7px;align-items:center;font-weight:800"><input type="checkbox" name="telePhone"> 📞 هاتف عن بُعد</label></div>
           <div class="full"><button class="btn" type="submit">إضافة الطبيب</button></div>
         </form>
         <h3 style="margin:20px 0 8px">الأطباء (${docs.length} نشطون)</h3>
@@ -803,7 +896,8 @@ window.submitDoctor = async ev => {
     const res = await post("/api/admin/doctors", {
       name:f.get("name"), spec:f.get("spec"), clinic:f.get("clinic"), area:f.get("area"), gender:f.get("gender"),
       phone:f.get("phone"), fee:f.get("fee"), exp:f.get("exp"), address:f.get("address"),
-      slots:String(f.get("slots")).split(",").map(s=>s.trim()).filter(Boolean), workdays:[0,1,2,3,4]
+      slots:String(f.get("slots")).split(",").map(s=>s.trim()).filter(Boolean), workdays:[0,1,2,3,4],
+      teleconsult:[...(f.get("teleVideo")==="on"?["video"]:[]), ...(f.get("telePhone")==="on"?["phone"]:[])]
     });
     toast("تمت إضافة " + res.doctor.name); openDashboard(); loadDoctors();
   } catch(e){ toast(e.message); }

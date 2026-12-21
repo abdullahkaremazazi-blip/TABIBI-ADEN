@@ -4,3 +4,4 @@ data/*.db-*
 .env
 *.log
 backups/
+data/uploads/

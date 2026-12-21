@@ -2,6 +2,7 @@
 // Usage:  npm start   (terminal 1)   &&   BASE_URL=http://127.0.0.1:8000 npm test   (terminal 2)
 // Requires dev OTP mode (NODE_ENV != production) for the login steps.
 import assert from "node:assert";
+import crypto from "node:crypto";
 
 const BASE = process.env.BASE_URL || "http://127.0.0.1:8000";
 let cookie = "";
@@ -18,6 +19,12 @@ async function call(method, path, body) {
   const sc = res.headers.get("set-cookie");
   if (sc) cookie = sc.split(";")[0];
   return { status: res.status, json };
+}
+async function callRaw(path, rawBody, headers = {}) {
+  const res = await fetch(BASE + path, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: rawBody });
+  const text = await res.text();
+  let json = {}; try { json = JSON.parse(text); } catch {}
+  return { status: res.status, json, text, headers: res.headers };
 }
 async function login(phone) {
   cookie = "";
@@ -207,12 +214,122 @@ step("cancel freed the slot, rebooked: " + r.json.appointment.ref);
   step("payment marked paid_at_clinic on completion");
 }
 
+// 10c) Phase C: teleconsult booking, secure thread + documents, online payment, SSR, pagination
+{
+  // Pagination on doctors list
+  r = await call("GET", "/api/doctors?limit=3&offset=0");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.total >= 3 && r.json.count <= 3 && r.json.doctors.length === r.json.count, "pagination total/count broken");
+  step(`pagination OK (total=${r.json.total}, page=${r.json.count})`);
+
+  // Teleconsult: find a doctor offering a remote type
+  const allDocs = (await call("GET", "/api/doctors?limit=100")).json.doctors;
+  const teleDoc = allDocs.find((d) => (d.teleconsult || []).length) || doctor;
+  const teleType = (teleDoc.teleconsult || []).includes("video") ? "video" : "phone";
+  const tSlot = await pickFreeSlot(teleDoc.id);
+  cookie = "";
+  r = await call("POST", "/api/bookings", { doctorId: teleDoc.id, patientName: "مريض اختبار", phone: "771234567", date: tSlot.date, slot: tSlot.slot, consultationType: teleType });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.equal(r.json.appointment.consultation_type, teleType);
+  const refTele = r.json.appointment.ref;
+  step(`teleconsult booking OK (${teleType}): ${refTele}`);
+
+  // Invalid + unsupported consultation types rejected
+  const tSlot2 = await pickFreeSlot(teleDoc.id);
+  r = await call("POST", "/api/bookings", { doctorId: teleDoc.id, patientName: "مريض اختبار", phone: "771234567", date: tSlot2.date, slot: tSlot2.slot, consultationType: "hologram" });
+  assert.equal(r.status, 400, "invalid consultationType must be rejected");
+  const noTele = allDocs.find((d) => !(d.teleconsult || []).includes("video"));
+  if (noTele && noTele.id !== teleDoc.id) {
+    const nSlot = await pickFreeSlot(noTele.id);
+    r = await call("POST", "/api/bookings", { doctorId: noTele.id, patientName: "مريض اختبار", phone: "771234567", date: nSlot.date, slot: nSlot.slot, consultationType: "video" });
+    assert.equal(r.status, 400, "unsupported teleconsult must be rejected");
+  }
+  step("invalid/unsupported consultation types rejected (400)");
+
+  // Secure thread: patient posts by phone, strangers blocked, doctor replies
+  cookie = "";
+  r = await call("POST", `/api/appointments/${refTele}/messages`, { phone: "771234567", body: "مرحباً، هذه نتيجة تحليل حديثة سأحضرها معي" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.equal(r.json.message.sender_role, "patient");
+  r = await call("GET", `/api/appointments/${refTele}/thread?phone=770000999`);
+  assert.equal(r.status, 403, "stranger must not read thread");
+  r = await call("GET", `/api/appointments/${refTele}/thread?phone=771234567`);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.messages.some((m) => m.sender_role === "patient"), "patient message must appear in thread");
+  step("thread: patient message stored, stranger blocked (403)");
+
+  await login(teleDoc.phone);
+  r = await call("POST", `/api/appointments/${refTele}/messages`, { body: "شكراً، وصلت رسالتك وسنراجع النتيجة قبل الموعد" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.equal(r.json.message.sender_role, "doctor");
+  step("thread: doctor reply stored with doctor role");
+
+  // Documents: real PDF magic accepted, fake content rejected, owner downloads, stranger blocked
+  cookie = "";
+  const pdfB64 = Buffer.from("%PDF-1.4\n% smoke test document\n").toString("base64");
+  r = await call("POST", `/api/appointments/${refTele}/documents`, { phone: "771234567", fileName: "تحليل.pdf", mime: "application/pdf", dataBase64: pdfB64 });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.ok(r.json.document && r.json.document.id, "document id missing");
+  const docId = r.json.document.id;
+  assert.ok(!("storage_key" in r.json.document), "storage_key must never leak");
+  r = await call("POST", `/api/appointments/${refTele}/documents`, { phone: "771234567", fileName: "مزيف.pdf", mime: "application/pdf", dataBase64: Buffer.from("hello not pdf").toString("base64") });
+  assert.equal(r.status, 400, "fake PDF magic must be rejected");
+  const dl = await fetch(BASE + `/api/documents/${docId}?phone=771234567`);
+  assert.equal(dl.status, 200); assert.match(dl.headers.get("content-type") || "", /pdf/);
+  const dlBad = await fetch(BASE + `/api/documents/${docId}?phone=770000999`);
+  assert.equal(dlBad.status, 403);
+  step("documents: PDF upload + owner download OK, fake/stranger blocked");
+
+  // Online payment: full signed flow when a gateway is configured, graceful 503 otherwise
+  r = await call("POST", "/api/payments/initiate", { ref: refTele, phone: "771234567", method: "wallet" });
+  if (r.status === 503 && r.json.code === "PAYMENT_NOT_CONFIGURED") {
+    step("payments: not configured on this server (503 PAYMENT_NOT_CONFIGURED) — set PAYMENT_WEBHOOK_URL for full flow");
+  } else {
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.ok(r.json.checkoutUrl && (r.json.providerRef || r.json.paymentId), "checkout must return providerRef/paymentId");
+    // Bad signature rejected (only when server secret is known to the test)
+    const secret = process.env.PAYMENT_WEBHOOK_SECRET || "";
+    const badBody = JSON.stringify({ providerRef: r.json.providerRef, status: "paid" });
+    const bad = await callRaw("/api/payments/callback", badBody, secret ? { "x-webhook-signature": "sha256=deadbeef" } : {});
+    if (secret) assert.equal(bad.status, 401, "bad webhook signature must be rejected");
+    // Signed callback marks appointment paid_online
+    const goodHeaders = secret ? { "x-webhook-signature": "sha256=" + crypto.createHmac("sha256", secret).update(badBody).digest("hex") } : {};
+    const good = await callRaw("/api/payments/callback", badBody, goodHeaders);
+    assert.equal(good.status, 200, JSON.stringify(good.json));
+    r = await call("GET", `/api/appointments/${refTele}?phone=771234567`);
+    assert.equal(r.json.appointment.payment_status, "paid_online", "signed callback must set paid_online");
+    r = await call("POST", "/api/payments/initiate", { ref: refTele, phone: "771234567", method: "wallet" });
+    assert.equal(r.status, 409, "already-paid appointment must not be charged twice");
+    step("payments: initiate + signed callback -> paid_online, double-charge blocked");
+  }
+
+  // SSR doctor page is crawlable without JS
+  const ssr = await fetch(BASE + `/doctor/${teleDoc.id}`);
+  assert.equal(ssr.status, 200);
+  const ssrHtml = await ssr.text();
+  assert.ok(ssrHtml.includes(teleDoc.name) && ssrHtml.includes("application/ld+json") && ssrHtml.includes("Physician"), "SSR page must contain doctor + JSON-LD");
+  step("SSR doctor page OK (crawlable, JSON-LD Physician)");
+
+  // Gzip negotiated for large JSON when requested
+  const gz = await fetch(BASE + "/api/doctors?limit=100", { headers: { "Accept-Encoding": "gzip" } });
+  assert.equal(gz.status, 200);
+  assert.equal(gz.headers.get("content-encoding"), "gzip", "large JSON must be gzipped when accepted");
+  await gz.json();
+  step("gzip JSON OK");
+}
+
+
 // 11) Admin login + stats + invalid-slot rejection + create doctor
 const adminPhone = process.env.ADMIN_PHONE_TEST || "770000000";
 const admin = await login(adminPhone);
 assert.equal(admin.role, "admin", "ADMIN_PHONE_TEST must be in ADMIN_PHONES env (default 770000000)");
 r = await call("GET", "/api/admin/stats");
 assert.ok(r.json.stats.appointments >= 2);
+r = await call("GET", "/api/admin/metrics?days=7");
+assert.equal(r.status, 200, JSON.stringify(r.json));
+assert.ok(Array.isArray(r.json.metrics.days) && r.json.metrics.days.length === 7, "metrics must return 7-day series");
+assert.ok("revenueCollected" in r.json.metrics && "paidCount" in r.json.metrics);
+step("admin analytics metrics OK (7 days, revenue=" + r.json.metrics.revenueCollected + ")");
 r = await call("GET", "/api/admin/notifications?ref=" + encodeURIComponent(ref));
 assert.equal(r.status, 200, JSON.stringify(r.json));
 assert.ok(r.json.notifications.length >= 1, "notification records must exist for the booking");
