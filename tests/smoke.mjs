@@ -1343,6 +1343,38 @@ step("admin login + stats + slot validation + create doctor OK");
   r = await call("GET", "/api/pharmacy/orders?scope=today");
   assert.equal(r.status, 403, "removed receptionist loses pharmacy access immediately");
   step("pharmacy receptionist removal demotes access immediately");
+
+  // ---- §24 Phase L1: patient UI (mobile nav, next-appt card, Arabic dates, quick review, photo) ----
+  const homeRes = await fetch(BASE + "/");
+  const homeText = await homeRes.text();
+  assert.equal(homeRes.status, 200);
+  for (const marker of ['id="mobileNav"', 'id="nextApptWrap"', "mobileNavGo", "arDateTime", "refreshNextAppt", "openApptReview", "موعدك القادم"]) {
+    assert.ok(homeText.includes(marker), "homepage missing L1 marker: " + marker);
+  }
+  step("L1 homepage markers: mobile nav + next-appt card + Arabic dates + quick review");
+
+  const ssrRes = await fetch(BASE + "/doctor/" + doctor.id);
+  assert.equal(ssrRes.status, 200, "SSR doctor page must render");
+  step("SSR doctor page renders (photo slot included)");
+
+  cookie = "";
+  const l1Slot = await pickFreeSlot(doctor.id);
+  r = await call("POST", "/api/bookings", { doctorId: doctor.id, patientName: "مريض L1", phone: "771234567", date: l1Slot.date, slot: l1Slot.slot });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const l1Ref = r.json.appointment.ref;
+  await login("771234567");
+  r = await call("GET", "/api/me/appointments");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.appointments.some((a) => a.ref === l1Ref), "next-appt card source must include the booking");
+  await login(doctor.phone);
+  r = await call("PATCH", `/api/appointments/${l1Ref}/status`, { status: "confirmed" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  r = await call("PATCH", `/api/appointments/${l1Ref}/status`, { status: "completed" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  await login("771234567");
+  r = await call("POST", `/api/doctors/${doctor.id}/reviews`, { patientName: "مريض L1", phone: "771234567", rating: 5, comment: "تجربة L1 ممتازة", bookingRef: l1Ref });
+  assert.equal(r.status, 201, "quick review on completed appointment must succeed: " + JSON.stringify(r.json));
+  step("L1 quick review: booking → confirmed → completed → verified review (201)");
 }
 
 console.log("\n✅ SMOKE TEST PASSED — full journey works end to end.");

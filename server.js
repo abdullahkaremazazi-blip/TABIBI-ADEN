@@ -2316,7 +2316,7 @@ const MANIFEST = {
   ],
 };
 const SW_JS = `
-const CACHE = "tabibi-v9";
+const CACHE = "tabibi-v10";
 const SHELL = ["/", "/icon.svg", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -2382,7 +2382,7 @@ function serveDoctorPage(req, res, id) {
 <style>body{font-family:Tahoma,Arial,sans-serif;background:#f4f8f7;color:#12312e;margin:0}.wrap{max-width:760px;margin:auto;padding:28px 18px}.card{background:#fff;border:1px solid #dce9e5;border-radius:18px;padding:24px;box-shadow:0 10px 30px rgba(14,124,107,.1)}h1{color:#0a5f52;margin:0 0 4px}.meta{color:#6b7f7a;line-height:1.9}li{line-height:2}.cta{display:inline-block;background:#0e7c6b;color:#fff;font-weight:bold;padding:13px 26px;border-radius:12px;text-decoration:none;margin-top:14px}.stars{color:#f5a623}</style>
 </head><body><div class="wrap"><div class="card">
 <div class="meta">✚ طبيبي عدن — TABIBI ADEN</div>
-<h1>${escHtml(d.name)}</h1>
+<h1>${escHtml(d.name)}</h1>${d.photo ? `<img src="${escHtml(d.photo)}" alt="صورة الطبيب" style="width:96px;height:96px;border-radius:50%;object-fit:cover;border:2px solid #0e7c6b;margin:8px 0">` : ""}
 <div><b>${escHtml(d.spec)}</b> • ${d.gender === "f" ? "طبيبة" : "طبيب"} • خبرة ${escHtml(d.exp)} سنة • <span class="stars">★</span> ${escHtml(d.rating)} (${escHtml(d.reviews_count)} مراجعة)</div>
 <p>${escHtml(d.bio || "")}</p>
 <div class="meta">🏥 ${escHtml(d.clinic)} — ${escHtml(d.address || d.area)}<br>🕘 الدوام: ${escHtml(d.hours)}<br>💰 الكشفية تبدأ من ${Number(d.fee).toLocaleString("en-US")} ر.ي (تُدفع عند الحضور)<br>${d.phone ? `📞 <a dir="ltr" href="tel:+967${escHtml(d.phone)}">+967${escHtml(d.phone)}</a>` : ""}${(d.teleconsult || []).length ? `<br>📱 استشارات عن بُعد: ${escHtml(d.teleconsult.map((x) => x === "video" ? "فيديو" : "هاتف").join("، "))}` : ""}${(d.insurance || []).length ? `<br>🛡️ تأمين مقبول: ${escHtml(d.insurance.join("، "))}` : ""}</div>

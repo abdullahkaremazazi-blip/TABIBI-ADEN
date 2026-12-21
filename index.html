@@ -130,6 +130,15 @@
   .st-completed{background:#e3edfd;color:#2456a6}.st-cancelled{background:#eee;color:#666}
   .st-no_show{background:#fde3e3;color:#8f1d1d}
   .badge{background:#d92632;color:#fff;border-radius:999px;padding:1px 8px;font-size:11px;font-weight:800;margin-inline-start:4px}
+  #mobileNav{display:none}
+  @media(max-width:640px){
+    body{padding-bottom:72px}
+    #mobileNav{display:flex;position:fixed;bottom:0;right:0;left:0;z-index:40;background:#fff;border-top:1.5px solid var(--line);padding-bottom:env(safe-area-inset-bottom);box-shadow:0 -4px 18px rgba(10,40,35,.10)}
+    #mobileNav button{flex:1;background:none;border:none;padding:8px 2px 7px;font:inherit;font-size:11px;font-weight:700;color:#5b6b66;display:flex;flex-direction:column;align-items:center;gap:1px;cursor:pointer}
+    #mobileNav button span{font-size:19px;line-height:1.25}
+    #mobileNav button.sel{color:var(--teal-dark)}
+  }
+  .next-appt{border:2px solid var(--teal);background:linear-gradient(135deg,#eafaf4,#fff)}
   .clinic-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 10px}
   .clinic-tab{border:1.5px solid var(--line);background:#fff;border-radius:999px;padding:8px 16px;font-weight:800;cursor:pointer;font-family:inherit}
   .clinic-tab.sel{background:var(--brand);color:#fff;border-color:var(--brand)}
@@ -219,6 +228,7 @@
 </div>
 
 <main class="wrap">
+  <div id="nextApptWrap" hidden style="margin-top:14px"></div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 4px">
     <button type="button" class="chip active" id="tabDoctors" onclick="switchTab('doctors')">🩺 الأطباء والعيادات</button>
     <button type="button" class="chip" id="tabLabs" onclick="switchTab('labs')">🧪 المختبرات الطبية</button>
@@ -326,6 +336,13 @@
   </div>
 </footer>
 
+<nav id="mobileNav" aria-label="التنقل السريع">
+  <button type="button" data-mnav="home" onclick="mobileNavGo('home')"><span>🏠</span>الرئيسية</button>
+  <button type="button" data-mnav="doctors" class="sel" onclick="mobileNavGo('doctors')"><span>🩺</span>الأطباء</button>
+  <button type="button" data-mnav="labs" onclick="mobileNavGo('labs')"><span>🧪</span>المختبرات</button>
+  <button type="button" data-mnav="pharmacies" onclick="mobileNavGo('pharmacies')"><span>💊</span>الصيدليات</button>
+  <button type="button" data-mnav="mine" onclick="mobileNavGo('mine')"><span>📅</span>حجوزاتي</button>
+</nav>
 <div class="overlay" id="overlay"><div class="modal" id="modalBox" role="dialog" aria-modal="true">
   <button class="close" id="closeModal" type="button" aria-label="إغلاق">✕</button>
   <div id="modalBody"></div>
@@ -351,6 +368,62 @@ const initials = name => String(name||"").replace("د. ","").split(" ").slice(0,
 const stars = r => "★★★★★".slice(0, Math.round(r)) + "☆☆☆☆☆".slice(0, 5-Math.round(r));
 const waLink = (phone, text) => "https://wa.me/967" + phone + "?text=" + encodeURIComponent(text||"");
 const mapsLink = d => "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(d.clinic + " " + d.area + " عدن");
+// ---- Phase L1: Arabic dates, next-appointment card, mobile nav, quick review --
+function slotMinutes(s) { const m = String(s || "").match(/(\d{1,2}):(\d{2})\s*(ص|م)/); if (!m) return 9999; let h = parseInt(m[1], 10) % 12; if (m[3] === "م") h += 12; return h * 60 + parseInt(m[2], 10); }
+function arDayLabel(iso) {
+  const fmtD = d => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Aden", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+  if (iso === fmtD(new Date())) return "اليوم";
+  if (iso === fmtD(new Date(Date.now() + 864e5))) return "غداً";
+  return "";
+}
+function arDate(iso) {
+  if (!iso) return "";
+  const p = String(iso).slice(0, 10).split("-").map(Number);
+  if (p.length < 3 || p.some(isNaN)) return esc(iso);
+  const s = new Intl.DateTimeFormat("ar-u-nu-latn", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date(p[0], p[1] - 1, p[2]));
+  const rel = arDayLabel(String(iso).slice(0, 10));
+  return rel ? `${rel} — ${s}` : s;
+}
+function arDateTime(iso, slot) { return `${arDate(iso)}${slot ? ` • ${esc(slot)}` : ""}`; }
+async function refreshNextAppt() {
+  const wrap = $("#nextApptWrap"), mb = $("#mineBtn");
+  if (!me || me.role !== "patient") { if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; } if (mb) mb.innerHTML = "📅 حجوزاتي"; return; }
+  try {
+    const data = await api("/api/me/appointments");
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Aden", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const ups = (data.appointments || []).filter(a => (a.status === "pending" || a.status === "confirmed") && a.date >= today)
+      .sort((x, y) => x.date.localeCompare(y.date) || slotMinutes(x.slot) - slotMinutes(y.slot));
+    if (mb) mb.innerHTML = ups.length ? `📅 حجوزاتي <span class="badge">${ups.length}</span>` : "📅 حجوزاتي";
+    if (wrap) {
+      if (!ups.length) { wrap.hidden = true; wrap.innerHTML = ""; return; }
+      const a = ups[0];
+      wrap.innerHTML = `<div class="card next-appt"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px"><div><b>📅 موعدك القادم</b> <span class="status st-${esc(a.status)}">${STATUS_AR[a.status] || esc(a.status)}</span><div class="meta" style="margin-top:4px"><b>${esc(a.doctorName)}</b> — ${esc(a.doctorSpec)}<br>${arDateTime(a.date, a.slot)} • ${esc(a.clinic)} (${esc(a.area)})</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-sm btn-sec" onclick="openProfile(${a.doctor_id})">ملف الطبيب</button><button type="button" class="btn btn-sm" onclick="openMine()">كل حجوزاتي</button></div></div></div>`;
+      wrap.hidden = false;
+    }
+  } catch (e) { if (wrap) wrap.hidden = true; }
+}
+window.mobileNavGo = view => {
+  if (view === "mine") { openMine(); return; }
+  switchTab(view);
+  if (view === "home") { window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+  const el = $(view === "doctors" ? "#doctors" : view === "labs" ? "#labsSection" : "#pharmSection");
+  if (el) el.scrollIntoView({ behavior: "smooth" });
+};
+window.openApptReview = (ref, doctorId) => {
+  openModal(`<h2>⭐ قيّم زيارتك</h2><div class="sub">حجزك ${esc(ref)} — تقييمك موثّق ولا يُنشر إلا بعد إتمام الزيارة.</div>
+  <div class="form2">
+    <div><label class="f">التقييم</label><select id="marRating"><option value="5">★★★★★ (5)</option><option value="4">★★★★ (4)</option><option value="3">★★★ (3)</option><option value="2">★★ (2)</option><option value="1">★ (1)</option></select></div>
+    <div><label class="f">تعليقك (اختياري)</label><input id="marComment" placeholder="كيف كانت تجربتك؟"></div>
+  </div>
+  <div class="err" id="marErr"></div>
+  <button type="button" class="btn" style="margin-top:12px" onclick="submitMineReview('${esc(ref)}',${doctorId})">نشر التقييم الموثّق</button>`);
+};
+window.submitMineReview = async (ref, doctorId) => {
+  const err = $("#marErr");
+  try { await post("/api/doctors/" + doctorId + "/reviews", { patientName: me ? me.name : "", phone: me ? me.phone : "", rating: $("#marRating").value, comment: $("#marComment").value, bookingRef: ref }); toast("شكراً! نُشر تقييمك الموثّق ★"); closeModal(); openMine(); }
+  catch (e) { err.textContent = e.message; err.style.display = "block"; }
+};
+
 const validPhone = p => /^(?:\+967|00967|967)?7\d{8}$/.test(String(p||"").replace(/[\s\-()]/g,""));
 
 let favs;
@@ -390,7 +463,7 @@ function doctorCard(d){
   const next = d.nextAvailable ? "⏰ أقرب موعد: " + esc(d.nextAvailable.label) + " " + esc(d.nextAvailable.slot) : "⏰ لا مواعيد قريبة";
   return `<article class="card">
     <div class="card-top">
-      <div class="avatar ${d.gender==='f'?'f':''}">${esc(initials(d.name))}</div>
+      ${d.photo ? `<img class="doc-photo" style="width:58px;height:58px" src="${esc(d.photo)}" alt="صورة الطبيب">` : `<div class="avatar ${d.gender==='f'?'f':''}">${esc(initials(d.name))}</div>`}
       <div><h3>${esc(d.name)}</h3><div class="spec">${SPEC_ICONS[d.spec]||"🩺"} ${esc(d.spec)} ${d.gender==='f'?"• طبيبة":"• طبيب"}</div>
       <div class="meta">📍 ${esc(d.area)} • ${esc(d.clinic)}</div></div>
     </div>
@@ -454,14 +527,14 @@ window.openProfile = async id => {
     const {doctor:d, reviews, availability} = await api("/api/doctors/" + id);
     const daysHtml = availability.map(day => {
       const free = day.slots.filter(s=>s.available);
-      return `<div class="kv" style="margin:6px 0"><div><b>${esc(day.label)} — ${esc(day.date)}</b>${free.length ? esc(free.map(s=>s.time).join("، ")) : "لا مواعيد متاحة"}</div></div>`;
+      return `<div class="kv" style="margin:6px 0"><div><b>${arDate(day.date)}</b>${free.length ? esc(free.map(s=>s.time).join("، ")) : "لا مواعيد متاحة"}</div></div>`;
     }).join("");
     const svcHtml = (d.services||[]).length ? `<h3 style="margin:16px 0 6px">الخدمات والأسعار</h3>` + d.services.map(s=>`<div class="rev"><b>${esc(s.name)}</b> — ${fmt(s.price)} <span class="meta">(≈ ${s.duration} دقيقة)</span></div>`).join("") : "";
     const revHtml = reviews.length ? reviews.map(r =>
-      `<div class="rev"><span class="stars">${stars(r.rating)}</span> <span class="who">${esc(r.patient_name)}</span> <span class="meta">${esc((r.created_at||"").slice(0,10))}</span><div>${esc(r.comment||"")}</div></div>`).join("")
+      `<div class="rev"><span class="stars">${stars(r.rating)}</span> <span class="who">${esc(r.patient_name)}</span> <span class="meta">${esc(arDate((r.created_at||"").slice(0,10)))}</span><div>${esc(r.comment||"")}</div></div>`).join("")
       : '<p class="sub">لا توجد تقييمات موثّقة بعد — كن أول من يقيّم بعد زيارتك.</p>';
     openModal(`
-      <div class="card-top"><div class="avatar ${d.gender==='f'?'f':''}" style="width:68px;height:68px;font-size:24px">${esc(initials(d.name))}</div>
+      <div class="card-top">${d.photo ? `<img class="doc-photo" style="width:68px;height:68px" src="${esc(d.photo)}" alt="صورة الطبيب">` : `<div class="avatar ${d.gender==='f'?'f':''}" style="width:68px;height:68px;font-size:24px">${esc(initials(d.name))}</div>`}
       <div><h2>${esc(d.name)}</h2><div class="spec">${esc(d.spec)} • ${d.gender==='f'?"طبيبة":"طبيب"} • خبرة ${d.exp} سنة</div>
       <div><span class="stars">${stars(d.rating)}</span> <span class="rating">${d.rating}</span> <span class="meta">(${d.reviews_count} مراجعة)</span></div></div></div>
       <p class="sub">${esc(d.bio||"")}</p>
@@ -612,7 +685,7 @@ window.confirmBooking = async doctorId => {
     const waMsg = `مرحباً، قمت بحجز موعد عبر طبيبي عدن.\nالرقم المرجعي: ${a.ref}\nالمريض: ${a.patient_name}\nالموعد: ${a.date} الساعة ${a.slot}\nفضلاً تأكيد الحجز.`;
     openModal(`<div class="success-box">
       <div class="ok">✓</div><h2>تم استلام حجزك بنجاح</h2>
-      <p class="sub">${esc(a.patient_name)}، موعدك لدى ${esc(a.doctorName)}<br>${a.service_name?esc(a.service_name)+"<br>":""}${esc(a.date)} • الساعة ${esc(a.slot)}<br>${esc(a.clinic)} — ${esc(a.area)}<br>النوع: <b>${TELE_AR(a.consultation_type||"clinic")}</b></p>
+      <p class="sub">${esc(a.patient_name)}، موعدك لدى ${esc(a.doctorName)}<br>${a.service_name?esc(a.service_name)+"<br>":""}${arDateTime(a.date, a.slot)}<br>${esc(a.clinic)} — ${esc(a.area)}<br>النوع: <b>${TELE_AR(a.consultation_type||"clinic")}</b></p>
       <div class="ref">رقم الحجز: ${esc(a.ref)}</div>
       <p class="sub">حُفظت بيانات الحجز في النظام وتصل العيادة إشعاراً بها.<br>رسوم الكشفية ${fmt(a.price)} — يمكنك دفعها الآن إلكترونياً أو عند الحضور في العيادة.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button type="button" class="btn" onclick="payOnline('${esc(a.ref)}','${esc(a.phone)}')">💳 ادفع إلكترونياً الآن</button><button type="button" class="btn btn-sec" onclick="openThread('${esc(a.ref)}','${esc(a.phone)}')">💬 مراسلة العيادة ورفع مستندات</button></div>
@@ -620,6 +693,7 @@ window.confirmBooking = async doctorId => {
       <div style="margin-top:12px"><button class="btn btn-sec" onclick="closeModal()">تم، شكراً</button></div>
     </div>`);
     toast("✓ تم الحجز — رقمك المرجعي " + a.ref);
+    refreshNextAppt();
     loadDoctors();
   } catch(e){
     show(e.message);
@@ -634,14 +708,14 @@ function apptCard(a, canCancel){
   const phoneFor = esc(a.phone || (me?me.phone:""));
   return `<div class="appt">
     <div class="row"><b>${esc(a.doctorName)}</b> <span class="spec">${esc(a.doctorSpec)}</span> <span class="status st-${esc(a.status)}">${STATUS_AR[a.status]||esc(a.status)}</span> ${payChip}</div>
-    <div class="meta">📍 ${esc(a.clinic)} — ${esc(a.area)}<br>📅 ${esc(a.date)} الساعة ${esc(a.slot)} • ${TELE_AR(a.consultation_type||"clinic")} • ${a.service_name?esc(a.service_name)+" — ":""}الكشفية ${fmt(a.price)}<br>رقم الحجز: <b>${esc(a.ref)}</b>${a.notes?`<br>ملاحظاتك: ${esc(a.notes)}`:""}</div>
-    <div class="acts">${wa}${canCancel?`<button class="btn btn-sm btn-sec" onclick="openReschedule('${esc(a.ref)}',${a.doctor_id})">تعديل الموعد</button><button class="btn btn-sm btn-danger" onclick="cancelAppt('${esc(a.ref)}')">إلغاء الحجز</button>`:""}<button class="btn btn-sm btn-sec" onclick="openProfile(${a.doctor_id})">ملف الطبيب</button>${a.consultation_type==="video"&&a.status==="confirmed"?`<button type="button" class="btn btn-sm btn-sec" onclick="openCall('${esc(a.ref)}','${phoneFor}')">📹 انضم لمكالمة الفيديو</button>`:""}<button type="button" class="btn btn-sm btn-sec" onclick="openThread('${esc(a.ref)}','${phoneFor}')">💬 الرسائل والمستندات</button>${(a.status!=="cancelled" && a.payment_status!=="paid_online" && a.payment_status!=="paid_at_clinic")?`<button type="button" class="btn btn-sm" onclick="payOnline('${esc(a.ref)}','${phoneFor}')">💳 دفع إلكتروني</button>`:""}</div>
+    <div class="meta">📍 ${esc(a.clinic)} — ${esc(a.area)}<br>📅 ${arDateTime(a.date, a.slot)} • ${TELE_AR(a.consultation_type||"clinic")} • ${a.service_name?esc(a.service_name)+" — ":""}الكشفية ${fmt(a.price)}<br>رقم الحجز: <b>${esc(a.ref)}</b>${a.notes?`<br>ملاحظاتك: ${esc(a.notes)}`:""}</div>
+    <div class="acts">${wa}${canCancel?`<button class="btn btn-sm btn-sec" onclick="openReschedule('${esc(a.ref)}',${a.doctor_id})">تعديل الموعد</button><button class="btn btn-sm btn-danger" onclick="cancelAppt('${esc(a.ref)}')">إلغاء الحجز</button>`:""}<button class="btn btn-sm btn-sec" onclick="openProfile(${a.doctor_id})">ملف الطبيب</button>${a.consultation_type==="video"&&a.status==="confirmed"?`<button type="button" class="btn btn-sm btn-sec" onclick="openCall('${esc(a.ref)}','${phoneFor}')">📹 انضم لمكالمة الفيديو</button>`:""}<button type="button" class="btn btn-sm btn-sec" onclick="openThread('${esc(a.ref)}','${phoneFor}')">💬 الرسائل والمستندات</button>${a.status==="completed"?`<button type="button" class="btn btn-sm btn-sec" onclick="openApptReview('${esc(a.ref)}',${a.doctor_id})">⭐ قيّم زيارتك</button>`:""}${(a.status!=="cancelled" && a.payment_status!=="paid_online" && a.payment_status!=="paid_at_clinic")?`<button type="button" class="btn btn-sm" onclick="payOnline('${esc(a.ref)}','${phoneFor}')">💳 دفع إلكتروني</button>`:""}</div>
   </div>`;
 }
 window.cancelAppt = async ref => {
   if (!confirm("إلغاء هذا الحجز؟ سيُتاح الوقت فوراً لغيرك.")) return;
   const phone = me ? me.phone : (localStorage.getItem("tabibi-phone")||"");
-  try { await patch("/api/appointments/"+ref+"/status", {status:"cancelled", phone}); toast("تم إلغاء الحجز"); openMine(); loadDoctors(); }
+  try { await patch("/api/appointments/"+ref+"/status", {status:"cancelled", phone}); toast("تم إلغاء الحجز"); refreshNextAppt(); openMine(); loadDoctors(); }
   catch(e){ toast(e.message); }
 };
 // -------------------------------------------------- Phase C: thread + payments
@@ -756,7 +830,7 @@ window.openMine = async () => {
       const famHtml = `<h3 style="margin:16px 0 8px">👨‍👩‍👧 أفراد عائلتي</h3>` + (fam.length ? fam.map(m=>`<div class="appt"><div class="row"><b>${esc(m.name)}</b><span class="meta">${esc(m.relation||"")}</span></div><div class="acts"><button type="button" class="btn btn-sm btn-danger" onclick="removeFamily(${m.id})">حذف</button></div></div>`).join("") : '<p class="sub">لا أفراد بعد — أضف أبويك أو أبناءك لتعبئة الاسم بسرعة عند أي حجز أو طلب.</p>') + `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><input id="famName" placeholder="اسم الفرد" style="flex:2;min-width:140px;border:1.5px solid var(--line);border-radius:12px;padding:10px"><select id="famRel" style="flex:1;min-width:120px;border:1.5px solid var(--line);border-radius:12px;padding:10px"><option>والد/والدة</option><option>ابن/ابنة</option><option>زوج/زوجة</option><option>أخرى</option></select><button type="button" class="btn btn-sm" onclick="addFamily()">+ إضافة</button></div>`;
       let wl = [];
       try { wl = (await api("/api/waitlist?phone=" + encodeURIComponent(me.phone))).entries || []; } catch(e) {}
-      const wlHtml = wl.length ? `<h3 style="margin:14px 0 8px">🔔 قائمة انتظاري</h3>` + wl.map(w=>`<div class="appt"><div class="row"><b>${esc(w.date)}</b> <span>${w.slot?esc(w.slot):"أي وقت"}</span> <span class="status ${w.status==="waiting"?"st-pending":"st-confirmed"}">${w.status==="waiting"?"بانتظار فتح وقت":"تم إشعارك بوقت متاح ✓"}</span></div>${w.status==="waiting"?`<div class="acts"><button class="btn btn-sm btn-danger" onclick="removeWaitlist(${w.id})">حذف من الانتظار</button></div>`:""}</div>`).join("") : "";
+      const wlHtml = wl.length ? `<h3 style="margin:14px 0 8px">🔔 قائمة انتظاري</h3>` + wl.map(w=>`<div class="appt"><div class="row"><b>${arDate(w.date)}</b> <span>${w.slot?esc(w.slot):"أي وقت"}</span> <span class="status ${w.status==="waiting"?"st-pending":"st-confirmed"}">${w.status==="waiting"?"بانتظار فتح وقت":"تم إشعارك بوقت متاح ✓"}</span></div>${w.status==="waiting"?`<div class="acts"><button class="btn btn-sm btn-danger" onclick="removeWaitlist(${w.id})">حذف من الانتظار</button></div>`:""}</div>`).join("") : "";
       const list = data.appointments.length ? data.appointments.map(a=>apptCard(a, a.status==="pending"||a.status==="confirmed")).join("") : '<p class="sub">لا توجد حجوزات بعد على رقمك ' + esc(me.phone) + '.</p><button class="btn" onclick="closeModal();document.querySelector(\'#doctors\').scrollIntoView()">احجز موعدك الأول</button>';
       const labHtml = labOrders.length ? `<h3 style="margin:16px 0 10px">🧪 طلبات التحاليل</h3>`+labOrders.map(labOrderCard).join("") : "";
       const pharmHtml = pharmOrders.length ? `<h3 style="margin:16px 0 10px">💊 طلبات الأدوية</h3>`+pharmOrders.map(pharmOrderCard).join("") : "";
@@ -798,8 +872,10 @@ function updateAuthUI(){
     if (me.role==="doctor" || me.role==="secretary") refreshDashBadge();
     if (me.role==="lab") refreshLabBadge();
     if (me.role==="pharmacy") refreshPharmacyBadge();
+    if (me.role==="patient") refreshNextAppt();
   } else {
     b.textContent="👤 دخول"; b.classList.remove("logged"); b.onclick=()=>openAuth(); dash.hidden=true;
+    const nw=$("#nextApptWrap"); if(nw){ nw.hidden=true; nw.innerHTML=""; } const mbx=$("#mineBtn"); if(mbx) mbx.innerHTML="📅 حجوزاتي";
   }
 }
 window.openAuth = () => {
@@ -1775,6 +1851,7 @@ window.switchTab = view => {
   $("#tabLabs").classList.toggle("active", view==="labs");
   $("#tabPharm").classList.toggle("active", view==="pharmacies");
   if (view==="labs") loadLabs(); if (view==="pharmacies") loadPharmacies();
+  document.querySelectorAll("#mobileNav button[data-mnav]").forEach(b => b.classList.toggle("sel", b.dataset.mnav === view));
 };
 function labCard(l){
   const min = l.tests && l.tests.length ? Math.min(...l.tests.map(x=>x.price)) : 0;
@@ -1827,7 +1904,7 @@ window.openLab = async id => {
   try {
     const [{lab:l}, revRes] = await Promise.all([api("/api/labs/"+id), api("/api/labs/"+id+"/reviews").catch(()=>({reviews:[]} ))]);
     const rows=(l.tests||[]).map(x=>`<div class="rev"><b>${esc(x.name)}</b> — ${fmt(x.price)} ${x.fasting?'<span class="status st-pending">يتطلب صياماً</span>':""}</div>`).join("");
-    const revHtml = (revRes.reviews||[]).length ? revRes.reviews.map(r=>`<div class="rev"><span class="stars">${stars(r.rating)}</span> <span class="who">${esc(r.patient_name)}</span> <span class="meta">${esc((r.created_at||"").slice(0,10))}</span><div>${esc(r.comment||"")}</div></div>`).join("") : '<p class="sub">لا تقييمات بعد.</p>';
+    const revHtml = (revRes.reviews||[]).length ? revRes.reviews.map(r=>`<div class="rev"><span class="stars">${stars(r.rating)}</span> <span class="who">${esc(r.patient_name)}</span> <span class="meta">${esc(arDate((r.created_at||"").slice(0,10)))}</span><div>${esc(r.comment||"")}</div></div>`).join("") : '<p class="sub">لا تقييمات بعد.</p>';
     openModal(`<h2>🧪 ${esc(l.name)}</h2><div class="sub">📍 ${esc(l.address||l.area)} • ${esc(l.hours||"")}</div>
       <div class="kv"><div><b>السحب المنزلي</b>${l.homeCollection?"متوفر — اختره عند الحجز":"غير متوفر — الحضور للمختبر"}</div><div><b>أوقات السحب</b>${esc((l.slots||[]).join("، "))}</div></div>
       <h3 style="margin:16px 0 6px">الفحوصات والأسعار</h3>${rows||'<p class="sub">لا فحوصات معلنة بعد.</p>'}
@@ -1915,7 +1992,7 @@ window.openPharmacy = async id => {
   try {
     const [{pharmacy:ph}, medsRes, revRes] = await Promise.all([api("/api/pharmacies/"+id), api("/api/pharmacies/"+id+"/medicines").catch(()=>({medicines:[]} )), api("/api/pharmacies/"+id+"/reviews").catch(()=>({reviews:[]} ))]);
     const medsHtml = (medsRes.medicines||[]).length ? medsRes.medicines.map(m=>`<div class="rev"><b>${esc(m.name)}</b> <span class="meta">${esc(m.generic_name||"")} ${esc(m.strength||"")} ${esc(m.form||"")}</span> — ${fmt(m.price)} <span class="status st-confirmed">متوفر ✓</span> ${m.requiresPrescription?'<span class="status st-pending">بوصفة</span>':""} ${(m.alternatives||[]).length?`<div class="meta">بدائل بنفس المادة: ${m.alternatives.map(a=>esc(a.name)+" ("+fmt(a.price)+")").join("، ")}</div>`:""} <button type="button" class="btn btn-sm btn-sec" style="margin-top:4px" onclick="openPharmacyOrder(${ph.id}, '${esc(m.name).replace(/'/g,"")} ${esc(m.strength||"")}')">اطلب هذا الدواء</button></div>`).join("") : '<p class="sub">لا أدوية متوفرة معلنة بالمخزون حالياً — اسأل الصيدلية مباشرة أو ابحث بعموم المدينة من الأعلى.</p>';
-    const prevHtml = (revRes.reviews||[]).length ? revRes.reviews.map(r=>`<div class="rev"><span class="stars">${stars(r.rating)}</span> <span class="who">${esc(r.patient_name)}</span> <span class="meta">${esc((r.created_at||"").slice(0,10))}</span><div>${esc(r.comment||"")}</div></div>`).join("") : '<p class="sub">لا تقييمات بعد.</p>';
+    const prevHtml = (revRes.reviews||[]).length ? revRes.reviews.map(r=>`<div class="rev"><span class="stars">${stars(r.rating)}</span> <span class="who">${esc(r.patient_name)}</span> <span class="meta">${esc(arDate((r.created_at||"").slice(0,10)))}</span><div>${esc(r.comment||"")}</div></div>`).join("") : '<p class="sub">لا تقييمات بعد.</p>';
     openModal(`<h2>💊 ${esc(ph.name)}</h2><div class="sub">📍 ${esc(ph.address||ph.area)} • ${esc(ph.hours||"")}</div>
       <div class="kv"><div><b>التوصيل المنزلي</b>${ph.delivery?`متوفر — الرسوم ${fmt(ph.deliveryFee)}`:"غير متوفر — استلام من الفرع"}</div>
       <div><b>خدمات إضافية</b>${esc((ph.services||[]).join("، ")||"—")}</div>
@@ -1993,7 +2070,7 @@ window.submitPharmacyOrder = async pharmacyId => {
 function labOrderCard(o){
   const canC = o.status==="pending"||o.status==="confirmed";
   return `<div class="appt"><div class="row"><b>🧪 ${esc(o.labName||"مختبر")}</b> <span class="meta">${esc(o.ref)}</span> <span class="status st-${o.status==="cancelled"?"cancelled":o.status==="completed"?"confirmed":"pending"}">${LAB_STATUS_AR[o.status]||esc(o.status)}</span></div>
-  <div class="meta">📅 ${esc(o.date)} ${esc(o.slot)} • ${o.homeCollection?`🏠 سحب منزلي${o.address?`<br>📍 العنوان: ${esc(o.address)}`:""}`:"حضور للمختبر"}${o.sample_status?`<br>${SAMPLE_AR[o.sample_status]||esc(o.sample_status)}`:""}<br>الفحوصات: ${esc((o.tests||[]).map(x=>x.name).join("، "))}<br>المجموع: ${fmt(o.total)} (يُدفع عند السحب)</div>
+  <div class="meta">📅 ${arDateTime(o.date, o.slot)} • ${o.homeCollection?`🏠 سحب منزلي${o.address?`<br>📍 العنوان: ${esc(o.address)}`:""}`:"حضور للمختبر"}${o.sample_status?`<br>${SAMPLE_AR[o.sample_status]||esc(o.sample_status)}`:""}<br>الفحوصات: ${esc((o.tests||[]).map(x=>x.name).join("، "))}<br>المجموع: ${fmt(o.total)} (يُدفع عند السحب)</div>
   <div class="acts">${o.status==="completed"?`<button type="button" class="btn btn-sm" onclick="openLabResults('${esc(o.ref)}',${o.lab_id})">📄 نتائجي والتقييم</button>`:""}${canC?`<button type="button" class="btn btn-sm btn-danger" onclick="cancelLabOrder('${esc(o.ref)}')">إلغاء الطلب</button>`:""}</div>
   </div>`;
 }
@@ -2001,7 +2078,7 @@ function pharmOrderCard(o){
   const canC = o.status==="pending";
   const total = o.quote_price!=null ? fmt(o.quote_price) : "بانتظار سعر الصيدلية";
   return `<div class="appt"><div class="row"><b>💊 ${esc(o.pharmacyName||"صيدلية")}</b> <span class="meta">${esc(o.ref)}</span> <span class="status st-${o.status==="delivered"?"confirmed":o.status==="cancelled"?"cancelled":"pending"}">${PHARM_STATUS_AR[o.status]||esc(o.status)}</span></div>
-  <div class="meta">${o.delivery_method==="delivery"?"🛵 توصيل منزلي":"🏪 استلام من الفرع"} • الإجمالي: ${total}${o.status==="delivered" ? (o.paid ? ' • <span class="status st-confirmed">مدفوع ✓</span>' : " • الدفع نقداً عند الاستلام") : ""}${o.hasPrescription?" • 📎 وصفة مرفقة":""}<br>${esc(o.meds||"")}</div>
+  <div class="meta">${arDateTime((o.created_at||"").slice(0,10), (o.created_at||"").slice(11,16))} • ${o.delivery_method==="delivery"?"🛵 توصيل منزلي":"🏪 استلام من الفرع"} • الإجمالي: ${total}${o.status==="delivered" ? (o.paid ? ' • <span class="status st-confirmed">مدفوع ✓</span>' : " • الدفع نقداً عند الاستلام") : ""}${o.hasPrescription?" • 📎 وصفة مرفقة":""}<br>${esc(o.meds||"")}</div>
   <div class="acts">${o.status==="delivered"?`<button type="button" class="btn btn-sm" onclick="openPharmReview('${esc(o.ref)}',${o.pharmacy_id})">⭐ قيّم الصيدلية</button>`:""}${canC?`<button type="button" class="btn btn-sm btn-danger" onclick="cancelPharmacyOrder('${esc(o.ref)}')">إلغاء الطلب</button>`:""}</div>
   </div>`;
 }
